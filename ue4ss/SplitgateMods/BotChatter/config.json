@@ -1,0 +1,51 @@
+{
+  "enabled": true,
+  "host_only": true,
+  "debug_logging": false,
+  "poll_interval_ms": 500,
+  "modules": {
+    "renamer": true,
+    "chatter": true,
+    "commands": true
+  },
+  "renamer": {
+    "random_order": true,
+    "avoid_human_names": true,
+    "prefix": "",
+    "suffix": ""
+  },
+  "chatter": {
+    "global_cooldown_seconds": 22,
+    "per_bot_cooldown_seconds": 45,
+    "recent_phrase_history_size": 12,
+    "typing_ms_per_char": 35,
+    "pre_match_enabled": true,
+    "pre_match_min_bots": 1,
+    "pre_match_max_bots": 3,
+    "pre_match_delay_min_ms": 1500,
+    "pre_match_delay_max_ms": 5500,
+    "death_chat_enabled": true,
+    "death_chat_chance_human": 0.16,
+    "death_chat_chance_bot": 0.04,
+    "death_delay_min_ms": 1400,
+    "death_delay_max_ms": 3200,
+    "kill_chat_enabled": true,
+    "kill_chat_chance_human": 0.10,
+    "kill_chat_chance_bot": 0.02,
+    "kill_delay_min_ms": 1600,
+    "kill_delay_max_ms": 3400,
+    "revenge_chat_enabled": true,
+    "revenge_chat_chance": 0.40,
+    "streak_chat_enabled": true,
+    "streak_threshold": 3,
+    "streak_chat_chance": 0.35,
+    "reply_to_player_enabled": true,
+    "reply_to_player_chance": 0.65,
+    "reply_cooldown_seconds": 12,
+    "match_end_enabled": true,
+    "match_end_min_bots": 1,
+    "match_end_max_bots": 3,
+    "match_end_delay_min_ms": 1200,
+    "match_end_delay_max_ms": 4500
+  }
+}

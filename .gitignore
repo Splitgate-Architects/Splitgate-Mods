@@ -1,4 +1,81 @@
 # ╔══════════════════════════╗
+# ║ Custom                   ║
+# ╚══════════════════════════╝
+
+.backup/
+.vscode/
+Release
+
+# ╔══════════════════════════╗
+# ║ Splitgate 2              ║
+# ╚══════════════════════════╝
+
+D3D12
+amd_fidelityfx_dx12.dll
+boost_atomic-mt-x64.dll
+boost_chrono-mt-x64.dll
+boost_filesystem-mt-x64.dll
+boost_iostreams-mt-x64.dll
+boost_program_options-mt-x64.dll
+boost_python311-mt-x64.dll
+boost_regex-mt-x64.dll
+boost_system-mt-x64.dll
+boost_thread-mt-x64.dll
+fvad.dll
+libcurl.dll
+libtox.dll
+OpenColorIO_2_3.dll
+opus.dll
+opusenc.dll
+PortalWars2-Win64-Shipping.exe
+steam_appid.txt
+tbb.dll
+tbbmalloc.dll
+zlib1.dll
+
+# ╔══════════════════════════╗
+# ║ UE4SS                    ║
+# ╚══════════════════════════╝
+
+ue4ss/CXXHeaderDump/
+ue4ss/Docs
+ue4ss/liveview/
+ue4ss/Publish/
+ue4ss/watches
+ue4ss/imgui.ini
+
+# ╔══════════════════════════╗
+# ║ UE4SS | Splitgate Mods   ║
+# ╚══════════════════════════╝
+
+ue4ss/SplitgateMods/.outdated
+
+# BetterBots
+ue4ss/SplitgateMods/BetterBots/_runtime
+ue4ss/SplitgateMods/BetterBots/maps/*
+!ue4ss/SplitgateMods/BetterBots/maps/.gitkeep
+ue4ss/SplitgateMods/BetterBots/native
+
+# BetterMusic
+ue4ss/SplitgateMods/BetterMusic/_runtime
+ue4ss/SplitgateMods/BetterMusic/music/*
+!ue4ss/SplitgateMods/BetterMusic/music/.gitkeep
+ue4ss/SplitgateMods/BetterMusic/native
+
+# BetterUI
+ue4ss/SplitgateMods/BetterUI/local_stats.json
+
+# LoadingScreen
+ue4ss/SplitgateMods/LoadingScreen/*
+
+
+# WallRun
+ue4ss/SplitgateMods/WallRun/_runtime
+ue4ss/SplitgateMods/WallRun/native
+
+
+
+# ╔══════════════════════════╗
 # ║ General & Node           ║
 # ╚══════════════════════════╝
 
@@ -7,14 +84,6 @@ package-lock.json
 .pnpm-store/
 .cache/
 *.log
-
-# ╔══════════════════════════╗
-# ║ Custom                   ║
-# ╚══════════════════════════╝
-
-.backup/
-.vscode/
-Splitgate-Mods.zip
 
 # ╔══════════════════════════╗
 # ║ Windows                  ║

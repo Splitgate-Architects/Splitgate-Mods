@@ -1,0 +1,42 @@
+{
+  "enabled": true,
+  "enable_wall_run": true,
+  "enable_wall_jump": true,
+  "block_jetpack_recharge_on_wall": true,
+  "wall_test_time": 0,
+  "enable_reload_hotkey": true,
+  "reload_hotkey": "F5",
+  "enable_toggle_hotkey": false,
+  "toggle_hotkey": "",
+  "visuals_and_audio": {
+    "enabled": true,
+    "tick_ms": 1,
+    "camera_roll_deg": 10.0,
+    "invert_roll": false,
+    "roll_interp_in": 12.0,
+    "roll_interp_out": 10.0,
+    "fov_boost_percent": 0.04,
+    "fov_interp_speed": 9.0,
+    "weapon_roll_deg": 0.0,
+    "weapon_bob_enabled": false,
+    "weapon_bob_freq": 12.0,
+    "weapon_bob_z_amp": 0.0,
+    "weapon_bob_roll_amp": 0.0,
+    "tp_mesh_lean_deg": 22.0,
+    "wall_footsteps_enabled": true,
+    "wall_footstep_interval": 0.24,
+    "wall_jump_sound_enabled": true
+  },
+  "custom_physics": {
+    "enabled": false,
+    "poll_interval_ms": 1000,
+    "wall_run_max_speed_mult": 1.0,
+    "wall_run_gravity_mult": 1.0,
+    "wall_run_max_distance_mult": 1.0,
+    "wall_run_cooldown_mult": 1.0,
+    "wall_jump_horizontal_mult": 1.0,
+    "wall_jump_vertical_mult": 1.0,
+    "wall_jump_forward_mult": 1.0
+  },
+  "debug_logging": false
+}

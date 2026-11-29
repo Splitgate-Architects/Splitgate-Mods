@@ -1,0 +1,101 @@
+{
+  "adaptive_difficulty": {
+    "disable_flat_throttling": false,
+    "disable_match_score_throttling": true,
+    "disable_strategy": false,
+    "downward_kd_step_multiplier": 0.0,
+    "enabled": true,
+    "max_difficulty": 1.0,
+    "min_difficulty": 0.96,
+    "mode": "push_to_max"
+  },
+  "ai_lod_enabled": true,
+  "blackboard_enforce_interval_ms": 1000,
+  "blackboard_unlock": {
+    "allow_combat_portal_actions": true,
+    "allow_portal_actions": true,
+    "allow_tactical_decisions": true,
+    "combat_movement_strategy": "Strafe",
+    "enabled": true,
+    "only_replace_stationary": true
+  },
+  "bot_coaching_ftue": {
+    "allow_power_weapons": true,
+    "disable_ftue": true,
+    "disable_hill_evasion_invalidation": true,
+    "enabled": true
+  },
+  "brain_mode": "hybrid",
+  "chat_commands": {
+    "chat_channel": "UI.Chat.Text.Channel.Lobby",
+    "chat_feedback": true,
+    "enabled": true
+  },
+  "controller_tuning": {
+    "enabled": true,
+    "max_regular_rotation_rate": 1350.0,
+    "memory_remember_lost_actors_s": 12.0,
+    "min_regular_rotation_rate": 840.0,
+    "min_target_margin": 12.0,
+    "override_smooth_control_rotation": false,
+    "preserve_stock_target_margin": true,
+    "rotation_rate_multiplier": 2.5,
+    "smooth_control_rotation": true
+  },
+  "custom_cpp": {
+    "aim_reaction_ms": 140.0,
+    "aim_smoothing": 0.65,
+    "auto_fallback_to_hybrid": true,
+    "burst_control": 0.75,
+    "cold_aim_cadence_ms": 500,
+    "cold_move_cadence_ms": 750,
+    "hot_move_cadence_ms": 200,
+    "los_budget_per_tick": 6,
+    "portal_aggression": 0.85,
+    "strafe_intensity": 0.85,
+    "suppress_stock_perception": true,
+    "unstuck_timeout_s": 1.5,
+    "warm_aim_cadence_ms": 250,
+    "warm_move_cadence_ms": 400
+  },
+  "debug_logging": false,
+  "debug_tactics_log": false,
+  "director": {
+    "apply_to_blackboard": true,
+    "direct_portal_ability_trigger": false,
+    "enabled": true,
+    "escape_hp_fraction": 0.42,
+    "hot_radius": 3200.0,
+    "human_focus_weight": 1.25,
+    "hybrid_evade_retreat": true,
+    "hybrid_focus_hunt": true,
+    "max_hot_bots": 8,
+    "portal_escape_enabled": true,
+    "portal_shortcut_enabled": true,
+    "snapshot_interval_ms": 125,
+    "wall_team_cooldown_s": 2.5,
+    "warm_radius": 6000.0
+  },
+  "enabled": true,
+  "host_only": true,
+  "htn_performance_options": {
+    "enabled": true,
+    "min_max_during_period": 24,
+    "period_duration_multiplier": 0.25
+  },
+  "inspect_sample_count": 5,
+  "poll_interval_ms": 125,
+  "portal_flank_cooldown_s": 3.0,
+  "portal_graph_enabled": true,
+  "portal_options": {
+    "allow_combat_portal_actions": true,
+    "allow_portal_actions": true,
+    "enabled": true,
+    "min_pawn_lifetime": 0.0,
+    "min_round_duration": 0.0,
+    "skip_map_min_round_duration_timeout": true,
+    "unlock_cdo_default": true
+  },
+  "portal_peek_enabled": true,
+  "skill_preset": "sweaty"
+}

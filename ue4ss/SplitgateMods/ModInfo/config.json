@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "format": "Splitgate Reborn v2.0 - ({count} Mods Loaded)",
+  "format_singular": "Splitgate Reborn v2.0 - ({count} Mod Loaded)",
+  "hide_version_number": true,
+  "home_tab_only": true,
+  "hide_on_other_screens": true,
+  "include_self": true,
+  "preserve_case": false,
+  "exclude_mods": [
+    "ConsoleCommandsMod",
+    "Keybinds",
+    "CheatManagerEnablerMod",
+    "ConsoleEnablerMod",
+    "SplitScreenMod",
+    "LineTraceMod",
+    "BPML_GenericFunctions",
+    "BPModLoaderMod",
+    "jsbLuaProfilerMod"
+  ],
+  "poll_interval_ms": 500,
+  "debug_logging": false
+}

@@ -1,0 +1,46 @@
+{
+  "enabled": true,
+  "width": 620.0,
+  "height": 320.0,
+  "scale": 1.0,
+  "offset_x": 0.0,
+  "offset_y": 0.0,
+  "entry_preview_time": 7.0,
+  "delay_for_entry_outro": 10.0,
+  "contexts": {
+    "main_menu": {
+      "align_x": "right",
+      "align_y": "center",
+      "offset_x": 0.0,
+      "offset_y": 0.0
+    },
+    "lobby": {
+      "align_x": "left",
+      "align_y": "top",
+      "offset_x": 36.0,
+      "offset_y": 24.0
+    },
+    "loadout": {
+      "align_x": "right",
+      "align_y": "center",
+      "offset_x": 0.0,
+      "offset_y": 0.0
+    },
+    "ingame": {
+      "align_x": "left",
+      "align_y": "center",
+      "offset_x": 0.0,
+      "offset_y": 0.0
+    },
+    "settings": {
+      "align_x": "right",
+      "align_y": "center",
+      "offset_x": 0.0,
+      "offset_y": 0.0
+    }
+  },
+  "enable_reload_hotkey": true,
+  "reload_hotkey": "F9",
+  "poll_interval_ms": 250,
+  "debug_logging": false
+}

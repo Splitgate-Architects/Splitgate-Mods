@@ -1,0 +1,286 @@
+{
+  "auto_playlist": false,
+  "auto_playlist_vote": false,
+  "category_indices": {
+    "arena": 16,
+    "onslaught": 1,
+    "simulation": 2
+  },
+  "current_index": 16,
+  "endmatch_travel_delay_seconds": 6,
+  "maps": [
+    {
+      "category": "arena",
+      "map_data": "MapData_Abyss",
+      "max_players": 8,
+      "name": "Abyss",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Abyss/Maps/Abyss_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Academy",
+      "max_players": 8,
+      "name": "Academy",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Academy/Academy_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Bypass",
+      "max_players": 8,
+      "name": "Bypass",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Bypass/Bypass_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Containment",
+      "max_players": 8,
+      "name": "Containment",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Containment/Containment_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Core",
+      "max_players": 8,
+      "name": "Core",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Core/Core_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Eden",
+      "max_players": 8,
+      "name": "Eden",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Eden/Eden_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Foregone_Destruction",
+      "max_players": 8,
+      "name": "Foregone Destruction",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Foregone_Destruction/Maps/Foregone_Destruction",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Frontier",
+      "max_players": 8,
+      "name": "Frontier",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Frontier/Frontier_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Grit",
+      "max_players": 8,
+      "name": "Grit",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Grit/Grit_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Hammerhead",
+      "max_players": 8,
+      "name": "Hammerhead",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Hammerhead/Hammerhead_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Karman_Station",
+      "max_players": 8,
+      "name": "Karman Station",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Karman_Station/Karman_Station_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Oasis",
+      "max_players": 8,
+      "name": "Oasis",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Oasis/Maps/Oasis_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Ozone_Night",
+      "max_players": 8,
+      "name": "Ozone",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Ozone_Night/Ozone_Night_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Runway",
+      "max_players": 8,
+      "name": "Runway",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Runway/Runway_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_StadiumV2",
+      "max_players": 8,
+      "name": "Stadium V2",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Stadium/StadiumV2_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Terra13",
+      "max_players": 8,
+      "name": "Terra13",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Terra13/Terra13_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_TriHard",
+      "max_players": 8,
+      "name": "Trihard",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_TriHard/TriHard_Main",
+      "type": "official"
+    },
+    {
+      "category": "arena",
+      "map_data": "MapData_Zenith",
+      "max_players": 8,
+      "name": "Zenith",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Zenith/Zenith_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationAnomaly",
+      "max_players": 8,
+      "name": "Simulation Anomaly",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationAnomaly/SimulationAnomaly_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationCharlie",
+      "max_players": 8,
+      "name": "Simulation Charlie",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationCharlie/SimulationCharlie_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationDivide",
+      "max_players": 8,
+      "name": "Simulation Divide",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationDivide/SimulationDivide_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationFaceoff",
+      "max_players": 8,
+      "name": "Simulation Faceoff",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationFaceoff/SimulationFaceoff_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationHectic",
+      "max_players": 8,
+      "name": "Simulation Hectic",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationHectic/SimulationHectic_Main",
+      "type": "official"
+    },
+    {
+      "category": "simulation",
+      "map_data": "MapData_SimulationMoshpit",
+      "max_players": 8,
+      "name": "Simulation Moshpit",
+      "options": "MaxPlayers=8",
+      "path": "/MAP_Simulation/SimulationMoshpit/SimulationMoshpit_Main",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Erosion",
+      "max_players": 24,
+      "name": "Drought",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Erosion/MultiTeam_Erosion",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Fracture",
+      "max_players": 24,
+      "name": "Fracture",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Fracture/MultiTeam_Fracture",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Glacier",
+      "max_players": 24,
+      "name": "Glacier",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Glacier/MultiTeam_Glacier",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Inferno_V2",
+      "max_players": 24,
+      "name": "Inferno",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Inferno/MultiTeam_Inferno_V2",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Biome6",
+      "max_players": 24,
+      "name": "Outskirts",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Biome6/MultiTeam_Biome6",
+      "type": "official"
+    },
+    {
+      "category": "onslaught",
+      "map_data": "MapData_MultiTeam_Sanctum",
+      "max_players": 24,
+      "name": "Sanctum",
+      "options": "MaxPlayers=24",
+      "path": "/MAP_Sanctum/MultiTeam_Sanctum",
+      "type": "official"
+    }
+  ],
+  "travel_mode": "lobby",
+  "version": 2,
+  "vote_duration_seconds": 30
+}

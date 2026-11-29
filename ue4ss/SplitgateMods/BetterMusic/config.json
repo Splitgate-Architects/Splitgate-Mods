@@ -1,0 +1,31 @@
+{
+  "active_packs": [
+    "all"
+  ],
+  "chat_command_prefix": "!",
+  "cycle_pack_hotkey": "F6",
+  "debug_logging": false,
+  "enable_hotkeys": true,
+  "enabled": true,
+  "fade_ms": 600,
+  "featured_track": "Splitgate Wakeforest/Splitgate 2 - Welcome Back Splitgate Arena Reloaded.mp3",
+  "featured_track_once_per_session": true,
+  "ingame_volume": 0.2,
+  "match_packs": {},
+  "menu_packs": {},
+  "menu_volume": 0.4,
+  "mode": "modern",
+  "mute_vanilla_music": true,
+  "pause_instead_of_stop_in_classic": true,
+  "play_during_loading": true,
+  "play_featured_track_first": false,
+  "poll_interval_ms": 350,
+  "reload_hotkey": "F8",
+  "show_ingame_track_toast": true,
+  "show_now_playing_hud": true,
+  "shuffle": true,
+  "skip_hotkey": "N",
+  "switch_track_on_match_start": true,
+  "sync_master_volume": true,
+  "vanilla_mute_method": "both"
+}

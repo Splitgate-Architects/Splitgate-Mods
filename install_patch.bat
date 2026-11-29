@@ -622,7 +622,7 @@ if (-not (Test-Path (Join-Path $win64Dir "PortalWars2-Win64-Shipping.exe"))) {
     exit 1
 }
 
-# Verify required Splitgate 2 config files are present
+# Verify required Splitgate 2 config files are present in ue4ss\
 $missing = @()
 foreach ($rel in @("MemberVariableLayout.ini", "VTableLayout.ini", "UE4SS-settings.ini", "UE4SS_Signatures\GUObjectArray.lua")) {
     if (-not (Test-Path (Join-Path $ue4ssDir $rel))) {

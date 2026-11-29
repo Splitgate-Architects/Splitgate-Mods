@@ -1,0 +1,108 @@
+{
+  "enabled": true,
+  "host_only": true,
+  "debug_logging": false,
+  "poll_interval_ms": 1000,
+  "large_match_threshold": 8,
+  "force_large_profile": false,
+  "chat_commands": {
+    "enabled": true,
+    "chat_feedback": true,
+    "chat_channel": "UI.Chat.Text.Channel.Lobby"
+  },
+  "net_driver": {
+    "enabled": true,
+    "clamp_listen_server_tick_rate": true,
+    "standard_net_server_max_tick_rate": 60,
+    "standard_max_net_tick_rate": 60,
+    "large_net_server_max_tick_rate": 60,
+    "large_max_net_tick_rate": 60,
+    "max_client_rate": 100000,
+    "max_internet_client_rate": 100000
+  },
+  "network_manager": {
+    "enabled": true,
+    "scale_in_large_match_only": true,
+    "total_net_bandwidth_base": 2400000,
+    "bandwidth_per_player": 100000,
+    "min_dynamic_bandwidth": 25000,
+    "max_dynamic_bandwidth": 100000
+  },
+  "anim_budgeter": {
+    "enabled": true,
+    "enable_allocator": true,
+    "budget_in_ms": 0.35,
+    "min_quality": 0.25,
+    "max_tick_rate": 3,
+    "max_interpolated_components": 16,
+    "max_ticked_offscreen_components": 2,
+    "auto_significance_max_distance": 3500.0
+  },
+  "skeletal_mesh_uro": {
+    "enabled": true,
+    "apply_to_remote_and_bots_only": true,
+    "enable_update_rate_optimizations": true
+  },
+  "cvars": {
+    "enabled": true,
+    "parallel_anim": {
+      "enabled": true,
+      "apply_in_standard_match": true,
+      "a_parallel_anim_evaluation": 1,
+      "a_parallel_anim_update": 1
+    },
+    "large_match_offload": {
+      "anim_budget": {
+        "enabled": true,
+        "a_budget_enabled": 1,
+        "a_budget_ms": 0.35,
+        "restore_a_budget_ms": 0.5
+      },
+      "character_significance": {
+        "enabled": true,
+        "value": "1,5,10,44",
+        "restore_value": "5,10,10,35"
+      },
+      "cosmetics_3p": {
+        "enabled": true,
+        "shadows_mode": 0,
+        "restore_shadows_mode": 1,
+        "disable_weapon_animations": 1,
+        "restore_disable_weapon_animations": 0,
+        "disable_fire_animation": 1,
+        "restore_disable_fire_animation": 0,
+        "attachment_drop_max_distance": 0,
+        "restore_attachment_drop_max_distance": 1000
+      },
+      "portal_features": {
+        "enabled": true,
+        "dynamic_shadows": 0,
+        "restore_dynamic_shadows": 1,
+        "ao": 0,
+        "restore_ao": 1,
+        "ssr": 0,
+        "restore_ssr": 1
+      },
+      "fx_budget": {
+        "enabled": true,
+        "fx_budget_enabled": 1,
+        "game_thread": 0.5,
+        "restore_game_thread": 1.0,
+        "render_thread": 0.6,
+        "restore_render_thread": 1.0,
+        "game_thread_concurrent": 1.5,
+        "restore_game_thread_concurrent": 3.0
+      },
+      "portal_replication_view_distance": {
+        "enabled": false,
+        "value": 7500,
+        "restore_value": 10000
+      },
+      "host_fps_cap": {
+        "enabled": false,
+        "max_fps": 120,
+        "restore_max_fps": 0
+      }
+    }
+  }
+}

@@ -1,13 +1,13 @@
-CheatManagerEnablerMod : 0
+CheatManagerEnablerMod : 1
 ConsoleCommandsMod : 1
-ConsoleEnablerMod : 0
+ConsoleEnablerMod : 1
 SplitScreenMod : 0
 LineTraceMod : 0
-BPML_GenericFunctions : 0
-BPModLoaderMod : 0
+BPML_GenericFunctions : 1
+BPModLoaderMod : 1
 
-MapEditorBudgetMod : 1
-BotChatter : 1
+
+
 
 ; Built-in keybinds, do not move up!
 Keybinds : 1

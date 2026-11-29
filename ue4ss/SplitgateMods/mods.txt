@@ -1,0 +1,55 @@
+; ╔═════════════════════════════════════════════════════════════════════[─]═[□]═[×]═╗
+; ║ SplitgateMods - Mod List (1 = ON, 0 = OFF)                                      ║
+; ║                                                                                 ║
+; ║ Add new mods under "Your Mods" like this:  ModFolderName : 1                    ║
+; ║                                                                                 ║
+; ║ NOTE: Keep the "UE4SS Core Mods" section at the bottom as-is!                   ║
+; ║ Enabling the disabled UE4SS mods will crash Splitgate 2 on match start.         ║
+; ║ Do not move "Keybinds : 1" away from the bottom.                                ║
+; ╚═════════════════════════════════════════════════════════════════════════════════╝
+
+; ╔══════════════════════════╦═════════════════════════════════════════[─]═[□]═[×]═╗
+; ║ Splitgate                ║ SGA Mods                                            ║
+; ╚══════════════════════════╩═════════════════════════════════════════════════════╝
+
+; Host
+HostAdmin : 1
+HostMaps : 1
+HostMutators : 1
+HostDiagnostics : 0
+HostPerformance : 1
+BetterBots : 1
+BotChatter : 1
+
+; Client Side
+FastBoot : 1
+LoadingScreen : 1
+ModInfo : 1
+BetterUI : 1
+BetterChat : 1
+BetterMusic : 1
+BetterSpectator : 1
+LabBudget : 1
+WallRun : 0
+
+; Broken
+BetterFOV : 0
+
+; ╔══════════════════════════╦═════════════════════════════════════════[─]═[□]═[×]═╗
+; ║ Splitgate                ║ Your Mods                                           ║
+; ╚══════════════════════════╩═════════════════════════════════════════════════════╝
+
+
+
+; ╔══════════════════════════╦═════════════════════════════════════════[─]═[□]═[×]═╗
+; ║ UE4SS                    ║ Core Mods                                           ║
+; ╚══════════════════════════╩═════════════════════════════════════════════════════╝
+
+CheatManagerEnablerMod : 0
+ConsoleCommandsMod : 1
+ConsoleEnablerMod : 0
+SplitScreenMod : 0
+LineTraceMod : 0
+BPML_GenericFunctions : 0
+BPModLoaderMod : 0
+Keybinds : 1

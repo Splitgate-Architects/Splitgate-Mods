@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "command_prefix": "!",
+  "debug_logging": false,
+  "monitor_interval_ms": 500,
+  "chat_feedback": true,
+  "notify_denied": true,
+  "chat_channel": "UI.Chat.Text.Channel.Lobby",
+  "team_id_zero_indexed": false,
+  "admin_unique_ids": [],
+  "command_permissions": {},
+  "keybinds": {
+    "enabled": false,
+    "inspect": "F4",
+    "next_map": "F5",
+    "restart_match": "F6",
+    "dump_players": "F8"
+  },
+  "messages": {
+    "chat_prefix": "[HostAdmin] ",
+    "default_kick_reason": "Kicked by host.",
+    "default_ban_reason": "Banned by host.",
+    "lobby_locked_reason": "Lobby is currently locked by the host."
+  }
+}

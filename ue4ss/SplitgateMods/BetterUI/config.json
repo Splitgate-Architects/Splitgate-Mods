@@ -1,0 +1,22 @@
+{
+  "career_hide_unused_tiles": true,
+  "career_keep_leaderboard_tile": true,
+  "career_keep_stats_tile": true,
+  "career_stats_third_tab": "takedown",
+  "career_tab_label": "CAREER",
+  "chat_command_prefix": "!",
+  "debug_logging": false,
+  "enabled": true,
+  "hide_newsfeed": true,
+  "hide_party_lobby": false,
+  "hide_party_xp_boost": true,
+  "hide_quickaccess_currencies": true,
+  "hide_quickaccess_progression": true,
+  "hide_xp_bonuses": true,
+  "poll_interval_ms": 250,
+  "promote_quickaccess_settings_button": false,
+  "settings_recycle_tab_id": "Battlepass",
+  "settings_tab_label": "SETTINGS",
+  "show_career_tab": true,
+  "show_settings_tab": true
+}
