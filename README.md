@@ -88,3 +88,5 @@ To keep this repository clean, legal, and lightweight:
 ## License
 
 Licensed under the [MIT License](LICENSE). Third-party notices are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+> **Disclaimer:** *Splitgate Reborn* is an unofficial, community-made open-source project and is not affiliated with, endorsed, or sponsored by 1047 Games. *Splitgate* and related trademarks belong to their respective owners.
