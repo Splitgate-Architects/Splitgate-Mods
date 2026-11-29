@@ -10,7 +10,19 @@
 > [!IMPORTANT]
 > **P2P & Custom Games Only:** This project is built strictly for **peer-to-peer (P2P) custom lobbies, Map Editor ("The Lab"), and local quality-of-life improvements** on the P2P build of *Splitgate: Arena Reloaded* (where official servers and Merlin Anti-Cheat are disabled).
 
----
+## Images
+<table>
+  <tr>
+    <th><img src="https://raw.githubusercontent.com/Splitgate-Architects/Splitgate-Mods/refs/heads/master/assets/menu_start.png"></th>
+    <th><img src="https://raw.githubusercontent.com/Splitgate-Architects/Splitgate-Mods/refs/heads/master/assets/menu_career.png"></th>
+    <th><img src="https://raw.githubusercontent.com/Splitgate-Architects/Splitgate-Mods/refs/heads/master/assets/menu_career_stats.png"></th>
+  </tr>
+  <tr>
+    <td><b>Start</b></td>
+    <td><b>Career</b></td>
+    <td><b>Stats</b></td>
+  </tr>
+</table>
 
 ## What's Inside?
 
@@ -36,8 +48,6 @@ Splitgate Reborn turns `PortalWars2` into an easily moddable, customizable commu
 - **🖼️ `LoadingScreen`** — Replaces loading screens and title splash art at runtime from randomized `.png` / `.jpg` files.
 - **ℹ️ `ModInfo`** — Shows your active mod count next to the bottom-right game version string.
 
----
-
 ## Quick Installation
 
 ### Option A: Release ZIP (Easiest — Recommended for Players)
@@ -57,8 +67,6 @@ Splitgate Reborn turns `PortalWars2` into an easily moddable, customizable commu
 
 > **Tip:** To keep your original Steam install untouched, you can copy the game folder and create a `steam_appid.txt` containing `2918300` inside `PortalWars2\Binaries\Win64\`.
 
----
-
 ## Documentation & Wiki
 
 Full guides, configuration tips, and every chat/console command are documented in our **[`docs/` Wiki](docs/README.md)**:
@@ -70,16 +78,12 @@ Full guides, configuration tips, and every chat/console command are documented i
 - **[Commands & Hotkeys Reference](docs/Commands-Reference.md)** — Complete list of all `!` chat commands, console commands, and hotkeys
 - **[Mod Development & Building](docs/Mod-Development.md)** — How `SplitgateMods/` works, `sg2_core.lua`, building native C++ DLLs, and why stock UE4SS needs our patch
 
----
-
 ## Code vs. Assets Separation
 
 To keep this repository clean, legal, and lightweight:
 - **GitHub Repository:** Contains all Lua mods, configs, C++ plugin source code, engine layouts, and patchers.
 - **GitHub Releases:** Bundles the ready-to-play release ZIP (including MIT-licensed `dwmapi.dll` and patched `UE4SS.dll`) + `SHA256SUMS.txt` for verification.
 - **Community Discord:** Optional copyrighted/large media packs (custom music packs for `BetterMusic/music/`, custom `LoadingScreen` artwork) are shared separately on the **[Splitgate Architects Discord](https://discord.gg/zd3NVtknQV)**.
-
----
 
 ## License
 
