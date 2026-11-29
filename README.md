@@ -1,4 +1,6 @@
-# Splitgate Reborn (`Splitgate-Mods`)
+![image](https://raw.githubusercontent.com/Splitgate-Architects/Splitgate-Mods/refs/heads/master/assets/github_cover_small.png)
+
+# Splitgate Reborn
 
 **UE4SS v4.0.0 framework, native C++ plugins, and community Lua mods for Splitgate 2 / Splitgate: Arena Reloaded (`PortalWars2`, UE 5.5.4 P2P build)** by **[Splitgate Architects](https://github.com/Splitgate-Architects)**.
 
