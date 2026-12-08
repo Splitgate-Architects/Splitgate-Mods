@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "map_name": "TriHard_Main",
+  "raw_map_path": "/MAP_TriHard/TriHard_Main",
+  "centroid": [-110.01, -549.54, 347.86],
+  "median_z": 110.50,
+  "map_radius": 3584.02,
+  "peek_walls": [6],
+  "objective_walls": [5, 1, 2, 0, 3, 4],
+  "escape_walls": [6, 0, 1, 2, 4, 3, 5],
+  "spawns": [[-5996.80, 3703.10, 284.10, 0], [-6205.40, 3341.80, 284.10, 0], [350.00, -6800.00, 284.10, 0], [5714.00, 3703.10, 284.10, 0], [6257.20, 3148.70, 284.10, 0], [5855.40, 3844.50, 284.10, 0], [600.00, -6750.00, 284.10, 0], [-6145.70, 2855.40, 284.10, 0], [-1377.80, -5972.20, 284.10, 0], [-350.00, -4300.00, 80.00, 0], [350.00, -4300.00, 80.00, 0], [-100.00, -4500.00, 96.30, 0], [3548.90, 2453.10, 80.00, 0], [3947.10, 2163.40, 110.50, 0], [3847.10, 2336.60, 110.50, 0]],
+  "objectives": [{"p":[0.00,530.00,20.00],"l":"BP_SplitballSpawner_C"}, {"p":[0.00,0.00,1200.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[-4763.10,2750.00,200.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[0.00,-3800.00,0.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[-2424.90,1400.00,800.00],"l":"AIF1047BotPointOfInterest"}, {"p":[-4503.30,2600.00,200.00],"l":"AIF1047BotPointOfInterest"}, {"p":[0.00,-5200.00,200.00],"l":"AIF1047BotPointOfInterest"}, {"p":[0.00,-1800.00,0.00],"l":"AIF1047BotPointOfInterest"}],
+  "walls": [
+    {"id":0,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_29","p":[-2946.40,996.70,0.00],"n":[0.50,0.87,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.05,"os":3.07,"es":3.63,"flank":[1,2,5,4,3],"short":[1,2,6,5]},
+    {"id":1,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_28","p":[610.00,-3050.00,0.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":1.90,"os":3.23,"es":2.93,"flank":[3,5,4,0,6],"short":[0,6,3,5]},
+    {"id":2,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_27","p":[-610.00,-3050.00,0.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":1.74,"os":3.23,"es":2.87,"flank":[5,4,3,0,6],"short":[0,6,4,5]},
+    {"id":3,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_26","p":[-251.10,145.00,0.00],"n":[-0.87,0.50,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.00,"os":2.51,"es":0.88,"flank":[1,2,0,6],"short":[1,2,0,6]},
+    {"id":4,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_25","p":[251.10,145.00,0.00],"n":[0.87,0.50,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.45,"os":2.51,"es":0.96,"flank":[2,1,0,6],"short":[2,0,1,6]},
+    {"id":5,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_24","p":[0.00,-290.00,0.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":-110.50,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.06,"os":3.38,"es":0.50,"flank":[2,1,0,6],"short":[0,1,2,6]},
+    {"id":6,"path":"/MAP_TriHard/Sublevels/TRIHARD_SL_Portals.TRIHARD_SL_Portals:PersistentLevel.BP_PortalWall_V5_C_22","p":[2176.30,1256.50,2435.00],"n":[-0.87,-0.50,0.00],"e":[100.00,100.00,120.00],"hz":2324.50,"ds":false,"ln":false,"ai":true,"hg":true,"ps":9.11,"os":0.00,"es":5.20,"flank":[2,5,1,0,3],"short":[2,0,1,5]}
+  ]
+}

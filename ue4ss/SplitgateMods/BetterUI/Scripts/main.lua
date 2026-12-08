@@ -10,8 +10,9 @@
 --        - Working CAREER tab (shows WBP_S_CareerContainer_C / WBP_S_CareerHub_C with
 --          MyStats & Leaderboard tiles visible and dead P2P tiles hidden)
 --   5) ZERO FindAllOf & cached O(1) SceneRoot pointers (~0.005ms/poll, 0% micro-stutter!)
---   6) Chat commands: `!inspect ui`, `!betterui reload`, `!betterui settings`, `!betterui career`
---      Console commands: `betterui_inspect`, `betterui_reload`, `betterui_open_settings`
+--   6) Reborn Core Slash Commands: `/ui [settings|career|stats <live|reset>]`
+--      (alias `/betterui`), `/reload BetterUI` (`F9`), `/inspect BetterUI [tree|stats]`
+--      (UI Themes & The Lab Dark Mode moved to standalone `CustomThemes` mod)
 -- ============================================================================
 
 local MOD_NAME = "BetterUI"
@@ -59,7 +60,6 @@ local DEFAULT_CONFIG = {
     career_keep_stats_tile = true,
     career_keep_leaderboard_tile = true,
     career_stats_third_tab = "takedown",
-    chat_command_prefix = "!",
     poll_interval_ms = 250,
     debug_logging = false,
 }
@@ -110,6 +110,7 @@ local PARTY_CTA_PROTECTED = {
 
 local Config = {}
 local ConfigRev = 0
+local LastError = nil
 local OriginalVisByKey = {}
 local LoggedActionByKey = {}
 local PatchedTemplateRev = {}
@@ -171,6 +172,20 @@ local CareerStatsUI = nil
 local CachedStatsData = nil
 local CachedStatsRev = -1
 local StatsMockActive = false
+local CachedTemplates = {}
+local CachedMainMenuCdo = nil
+local CachedCareerStatsCdo = nil
+local CachedNeutralPopupCdo = nil
+local LastNonFeHud = nil
+local LastNonFeHudAddr = 0
+local PendingFeStatsFlush = false
+local WarningDialogCdo = nil
+local OriginalWarningAudio = nil
+local WarningAudioMuted = false
+local SearchedWarningCdoFallback = false
+local CachedDialogLibComp = nil
+local OriginalErrorDialogClass = nil
+local LoggedDialogMuteOnce = false
 local Tracker = StatsTracker.New({
     Core = Core,
     Log = function(m) Log("[StatsTracker] " .. tostring(m)) end,
@@ -561,9 +576,14 @@ local function ApplyHomeTemplate(target, force)
         return false
     end
 
-    local okFind, tmpl = pcall(StaticFindObject, target.template_path)
-    if not okFind or not Core.IsValidObj(tmpl) then
-        return false
+    local tmpl = CachedTemplates[target.template_path]
+    if not Core.IsValidObj(tmpl) then
+        local okFind, found = pcall(StaticFindObject, target.template_path)
+        if not okFind or not Core.IsValidObj(found) then
+            return false
+        end
+        tmpl = found
+        CachedTemplates[target.template_path] = tmpl
     end
 
     local origKey = "tmpl:" .. target.id
@@ -686,24 +706,51 @@ local function ApplyAllTemplates(force)
     local count = 0
     local allFound = true
     for _, target in ipairs(HOME_TARGETS) do
-        local okFind, tmpl = pcall(StaticFindObject, target.template_path)
-        if okFind and Core.IsValidObj(tmpl) then
+        local tmpl = CachedTemplates[target.template_path]
+        if not Core.IsValidObj(tmpl) then
+            local okFind, found = pcall(StaticFindObject, target.template_path)
+            if okFind and Core.IsValidObj(found) then
+                tmpl = found
+                CachedTemplates[target.template_path] = tmpl
+            else
+                tmpl = nil
+            end
+        end
+        if Core.IsValidObj(tmpl) then
             if ApplyHomeTemplate(target, force) then count = count + 1 end
         else
             allFound = false
         end
     end
 
-    local okCdo, mmCdo = pcall(StaticFindObject, MAINMENU_CDO_PATH)
-    if okCdo and Core.IsValidObj(mmCdo) then
+    local mmCdo = CachedMainMenuCdo
+    if not Core.IsValidObj(mmCdo) then
+        local okCdo, foundCdo = pcall(StaticFindObject, MAINMENU_CDO_PATH)
+        if okCdo and Core.IsValidObj(foundCdo) then
+            mmCdo = foundCdo
+            CachedMainMenuCdo = mmCdo
+        else
+            mmCdo = nil
+        end
+    end
+    if Core.IsValidObj(mmCdo) then
         if PatchMainMenuTabsOn(mmCdo, "CDO", force) then count = count + 1 end
     else
         allFound = false
     end
 
     -- Pre-patch CareerStats CDO to reduce backend recent-match requests
-    local okCsCdo, csCdo = pcall(StaticFindObject, "/Game/UI/MainMenu/Career/WBP_S_Career_Stats.Default__WBP_S_Career_Stats_C")
-    if okCsCdo and Core.IsValidObj(csCdo) then
+    local csCdo = CachedCareerStatsCdo
+    if not Core.IsValidObj(csCdo) then
+        local okCsCdo, foundCsCdo = pcall(StaticFindObject, "/Game/UI/MainMenu/Career/WBP_S_Career_Stats.Default__WBP_S_Career_Stats_C")
+        if okCsCdo and Core.IsValidObj(foundCsCdo) then
+            csCdo = foundCsCdo
+            CachedCareerStatsCdo = csCdo
+        else
+            csCdo = nil
+        end
+    end
+    if Core.IsValidObj(csCdo) then
         Core.SafeSet(csCdo, "NumRecentMatches", 0)
     end
 
@@ -760,6 +807,11 @@ local function ResetFrontEndCache()
     WasSettingsOpen = false
     LastSettingsOverlayAddr = ""
     NavItemKeyCache = {}
+    LastNonFeHud = nil
+    LastNonFeHudAddr = 0
+    CachedDialogLibComp = nil
+    OriginalErrorDialogClass = nil
+    WarningAudioMuted = false
     for k in pairs(OriginalVisByKey) do
         if k:sub(1, 5) ~= "tmpl:" then
             OriginalVisByKey[k] = nil
@@ -785,16 +837,25 @@ local function GetFrontEndContext(forceRebuild, collectDiag)
     local hud = Core.SafeGet(pc, "MyHUD")
     if not Core.IsValidObj(hud) then return nil end
 
+    -- Fast O(1) Non-FrontEnd HUD cache: skips GetObjFullName string matching in active matches
+    local hudAddr = Core.GetAddress(hud)
+    if not forceRebuild and hudAddr ~= 0 and hudAddr == LastNonFeHudAddr and Core.IsValidObj(LastNonFeHud) then
+        return nil
+    end
+
     local hudFull = Core.GetObjFullName(hud)
     local isFrontEnd = hudFull:find("HUD_FrontEnd", 1, true) ~= nil
         or hudFull:find("FrontEndHUD", 1, true) ~= nil
     if not isFrontEnd then
+        LastNonFeHud = hud
+        LastNonFeHudAddr = hudAddr
         if CachedFE.rootAddr ~= "" then
             ResetFrontEndCache()
-            Core.RunLuaGC(false)
         end
         return nil
     end
+    LastNonFeHud = nil
+    LastNonFeHudAddr = 0
 
     local sm = Core.SafeGet(hud, "SceneManager")
     if not Core.IsValidObj(sm) then return nil end
@@ -1566,11 +1627,6 @@ local function ReadStageTagName(sceneObj, useCachedInit)
     return s
 end
 
-local WarningDialogCdo = nil
-local OriginalWarningAudio = nil
-local WarningAudioMuted = false
-local SearchedWarningCdoFallback = false
-
 local function GetCdoFromClass(uClass)
     if not Core.IsValidObj(uClass) then return nil end
     local okDef, cdo = Core.SafeCall(uClass, "GetDefaultObject")
@@ -1645,10 +1701,6 @@ local function ClearSceneAudioFields(sc)
     Core.SafeSet(sc, "bUseDefaultCloseSceneAudio", false)
 end
 
-local CachedDialogLibComp = nil
-local OriginalErrorDialogClass = nil
-local LoggedDialogMuteOnce = false
-
 local function FindLiveDialogLibComp()
     if Core.IsValidObj(CachedDialogLibComp) then return CachedDialogLibComp end
     local pc = Core.GetLocalPlayerController(false, Log)
@@ -1669,9 +1721,19 @@ local function FindLiveDialogLibComp()
 end
 
 local function SetWarningDialogAudioMuted(muted)
+    if (muted == true) == (WarningAudioMuted == true) then return end
     local cdo = ResolveWarningDialogCdo()
     local comp = FindLiveDialogLibComp()
-    local okNeu, neutralCdo = pcall(StaticFindObject, "/Game/UI/Dialogs/SBP_GenericPopup_Neutral.Default__SBP_GenericPopup_Neutral_C")
+    local neutralCdo = CachedNeutralPopupCdo
+    if not Core.IsValidObj(neutralCdo) then
+        local okNeu, foundNeu = pcall(StaticFindObject, "/Game/UI/Dialogs/SBP_GenericPopup_Neutral.Default__SBP_GenericPopup_Neutral_C")
+        if okNeu and Core.IsValidObj(foundNeu) then
+            neutralCdo = foundNeu
+            CachedNeutralPopupCdo = neutralCdo
+        else
+            neutralCdo = nil
+        end
+    end
     if muted and not WarningAudioMuted then
         if Core.IsValidObj(cdo) then
             if OriginalWarningAudio == nil then
@@ -2462,7 +2524,9 @@ local function ApplyAllBody(reason, force, preResolvedFe)
     ApplyAllTemplates(force)
 
     local fe = (not force and preResolvedFe ~= nil) and preResolvedFe or GetFrontEndContext(force == true, false)
-    if not fe then return 0 end
+    if not fe then
+        return 0
+    end
 
     local updated = 0
 
@@ -2530,6 +2594,7 @@ EnsureMainMenuEventHooks = function()
     end
     pcall(NotifyOnNewObject, "/Game/UI/Settings/SBP_Settings.SBP_Settings_C", ScheduleHookWake)
     pcall(NotifyOnNewObject, "/Game/UI/MainMenu/Career/WBP_S_Career_Stats.WBP_S_Career_Stats_C", ScheduleHookWake)
+    pcall(NotifyOnNewObject, "/Game/UI/MainMenu/Play/Playlists/SBP_Playlists.SBP_Playlists_C", ScheduleHookWake)
     if Config.debug_logging then
         Log("Registered MainMenu event hooks: " .. tostring(hookedCount) .. "/" .. tostring(#hookPaths))
     end
@@ -2541,12 +2606,34 @@ end
 
 local function LoadConfig()
     Config = Core.LoadJsonConfig(MOD_DIR .. "config.json", DEFAULT_CONFIG, Log)
+    local migrated = false
+    for _, legacyKey in ipairs({
+        "reload_hotkey", "inspect_colors_hotkey", "chat_command_prefix",
+        "theme_enabled", "active_theme", "lab_dark_mode",
+    }) do
+        if Config[legacyKey] ~= nil then
+            Config[legacyKey] = nil
+            migrated = true
+        end
+    end
+    if migrated then
+        Core.WriteJsonFile(MOD_DIR .. "config.json", Config)
+        Log("Removed legacy hotkey/prefix/theme keys from BetterUI/config.json (themes moved to CustomThemes).")
+    end
     ConfigRev = ConfigRev + 1
     LastTemplatesAppliedRev = -1
     if CareerStatsUI then
         CareerStatsUI.thirdCategory = (Config.career_stats_third_tab == "royale") and "royale" or "takedown"
         CareerStatsUI:Invalidate()
     end
+end
+
+local function SaveConfig()
+    local ok, err = Core.WriteJsonFile(MOD_DIR .. "config.json", Config)
+    if not ok then
+        Log("WARNING: Could not save config.json: " .. tostring(err))
+    end
+    return ok
 end
 
 local function FindLiveCareerStatsScene(fe)
@@ -3165,161 +3252,234 @@ local function InspectBetterUI()
 end
 
 --------------------------------------------------------------------------------
--- 9. Zero-FindAllOf Chat Command Polling & Startup
+-- 9. Reborn Core Slash Commands (`/ui`), Reload, Inspect & Startup
 --------------------------------------------------------------------------------
 
-local LastPlayerDataSubScan = -100.0
-
-local function TryCachePlayerDataSub()
-    if Core.IsValidObj(CachedPlayerDataSub) then return end
-    local now = os.clock()
-    if (now - LastPlayerDataSubScan) < 15.0 then return end
-    LastPlayerDataSubScan = now
-    CachedPlayerDataSub = Core.FindFirstNonDefaultOf("PortalWarsUIPlayerDataSubsystem")
-end
-
-local function ResolveFrontEndTextChatVM(fe)
-    if fe and Core.IsValidObj(fe.textChatVM) then
-        TryCachePlayerDataSub()
-        return fe.textChatVM
-    end
-    if fe and Core.IsValidObj(fe.mainMenu) then
-        TryCachePlayerDataSub()
-        local chatW = Core.SafeGet(fe.mainMenu, "WBP_TextChat")
-        if Core.IsValidObj(chatW) then
-            local vm = Core.SafeGet(chatW, "DataContext")
-            if Core.IsValidObj(vm) then
-                fe.textChatVM = vm
-                return vm
-            end
-        end
-    end
-    -- Zero-scan O(1) in-match fallback via already-cached PortalWarsUIPlayerDataSubsystem (cached in MainMenu)
-    if Core.IsValidObj(CachedPlayerDataSub) then
-        local vm = Core.SafeGet(CachedPlayerDataSub, "TextChatVM")
-        if Core.IsValidObj(vm) then
-            return vm
-        end
-    end
-    return nil
-end
-
-local function ProcessLocalChatEntryData(entry)
-    if type(entry) ~= "table" then return end
-    local addrKey = tostring(entry.addr or "")
-    if #addrKey > 0 and SeenChatEntries[addrKey] then return end
-
-    local msg = Core.Trim(tostring(entry.msg or ""))
+local function SendBetterUIChatFeedback(text)
+    local msg = tostring(text or "")
     if #msg == 0 then return end
-    if #addrKey > 0 then SeenChatEntries[addrKey] = true end
+    Log(msg)
+    Core.ChatLocal(MOD_NAME, msg, { always_show = true })
+end
 
-    if entry.is_local ~= true then return end
+local function BuildBetterUIInspectSnapshot(modeArg)
+    local mode = Core.Trim(tostring(modeArg or "")):lower()
 
-    local prefix = (type(Config.chat_command_prefix) == "string" and #Config.chat_command_prefix > 0)
-        and Config.chat_command_prefix or "!"
-    if msg:sub(1, #prefix) ~= prefix then return end
+    if mode == "colors" or mode == "color" then
+        return {
+            moved = true,
+            note = "Color inspection moved to CustomThemes. Run /inspect CustomThemes colors.",
+        }
+    end
 
-    local body = Core.Trim(msg:sub(#prefix + 1)):lower()
-    if body == "inspect ui" or body == "inspect betterui" or body == "betterui inspect" then
-        Log("Chat command '" .. msg .. "' -> running BetterUI deep inspect...")
-        LoadConfig()
-        pcall(ApplyAll, "chat inspect ui", true)
-        InspectBetterUI()
-    elseif body == "inspect stats" or body == "stats inspect" then
-        Log("Chat command '" .. msg .. "' -> inspecting CareerStats & local PlayerState...")
-        FuncSigCache = {}
-        local fe = GetFrontEndContext(false, false)
-        if fe then
-            InspectStatsScene(FindLiveCareerStatsScene(fe))
+    local deepTree = (mode == "tree" or mode == "deep" or mode == "full")
+    local fe, diag = GetFrontEndContext(true, deepTree)
+
+    local navItems = {}
+    if fe and Core.IsValidObj(fe.mainMenu) then
+        for i, item in ipairs(GetCachedNavItems(fe.mainMenu, false)) do
+            local txtB = Core.SafeGet(item, "TXT_TabName")
+            local entry = {
+                index = i,
+                label = Core.IsValidObj(txtB) and StripRichTextTags(ReadWidgetText(txtB)) or "?",
+                visibility = GetWidgetVisibility(item),
+                active = Core.SafeGet(item, "bIsActive") == true,
+            }
+            if deepTree then
+                local tagStr, rgbaStr = nil, nil
+                pcall(function() tagStr = Core.ToLuaString(txtB.ColorOverrideTag.TagName) end)
+                pcall(function()
+                    local c = txtB.DefaultColorAndOpacity.SpecifiedColor
+                    rgbaStr = string.format("(%.2f,%.2f,%.2f,%.2f)", c.R, c.G, c.B, c.A)
+                end)
+                local sw = Core.SafeGet(item, "Switcher_BG")
+                local okSw, swIdx = Core.SafeCall(sw, "GetActiveWidgetIndex")
+                entry.text_opacity = GetWidgetOpacity(txtB)
+                entry.color_tag = tagStr
+                entry.rgba = rgbaStr
+                entry.switcher_bg_index = okSw and swIdx or nil
+            end
+            navItems[#navItems + 1] = entry
         end
-        InspectMatchPlayerStats()
-    elseif body == "matchstats" or body == "match stats" or body == "inspect matchstats" then
-        Log("Chat command '" .. msg .. "' -> inspecting live Match PlayerState stats...")
-        InspectMatchPlayerStats()
-    elseif body == "career blur" then
-        local fe = GetFrontEndContext(false, false)
+    end
+
+    local hiddenCounts = 0
+    for _ in pairs(OriginalVisByKey) do hiddenCounts = hiddenCounts + 1 end
+
+    local snap = {
+        mode = (#mode > 0) and mode or "default",
+        config = {
+            enabled = Config.enabled ~= false,
+            show_settings_tab = Config.show_settings_tab ~= false,
+            show_career_tab = Config.show_career_tab ~= false,
+            hide_newsfeed = Config.hide_newsfeed ~= false,
+            hide_xp_bonuses = Config.hide_xp_bonuses ~= false,
+            hide_party_xp_boost = Config.hide_party_xp_boost ~= false,
+            hide_party_lobby = Config.hide_party_lobby == true,
+            hide_quickaccess_currencies = Config.hide_quickaccess_currencies ~= false,
+            hide_quickaccess_progression = Config.hide_quickaccess_progression ~= false,
+            career_stats_third_tab = Config.career_stats_third_tab,
+        },
+        front_end = {
+            in_frontend = (fe ~= nil),
+            config_rev = ConfigRev,
+            scene_root_valid = fe and Core.IsValidObj(fe.root) or false,
+            scene_root_addr = fe and fe.rootAddr or "",
+            main_menu_valid = fe and Core.IsValidObj(fe.mainMenu) or false,
+            home_valid = fe and Core.IsValidObj(fe.home) or false,
+            play_tab_valid = fe and Core.IsValidObj(fe.playTab) or false,
+            career_container_valid = fe and Core.IsValidObj(fe.careerContainer) or false,
+            career_hub_valid = fe and Core.IsValidObj(fe.careerHub) or false,
+            career_stats_valid = fe and Core.IsValidObj(fe.careerStats) or false,
+            career_active = CareerSceneActive == true,
+            career_sub_scene_active = CareerSubSceneActive,
+            resolved_settings_tab = ResolvedSettingsTabName,
+            resolved_career_tab = ResolvedCareerTabName,
+            tracked_visibility_targets = hiddenCounts,
+            nav_items = navItems,
+        },
+        stats = {
+            mock_active = StatsMockActive == true,
+            saved_revision = Tracker and Tracker.lastSavedRevision or 0,
+            tracker_in_match = (Tracker and Tracker.match ~= nil) or false,
+            total_matches = (CachedStatsData and CachedStatsData.overall and CachedStatsData.overall.matches) or nil,
+        },
+        last_error = LastError,
+    }
+
+    if deepTree and diag then
+        snap.tree = {
+            scene_root = diag.root,
+            scene_count = #(diag.allScenes or {}),
+            all_scenes = diag.allScenes or {},
+        }
         if fe and Core.IsValidObj(fe.careerContainer) then
-            Core.SafeSet(fe.careerContainer, "NumPostBufferBlurLayers", 1)
-            pcall(function()
-                local arr = fe.careerContainer.PostBufferBlurStrengthPerLayer
-                if arr and arr.Empty then arr:Empty() end
-                if arr and arr.Add then arr:Add(6.0) end
-            end)
-            Core.SafeCall(fe.careerContainer, "HideScene")
-            Core.SafeCall(fe.careerContainer, "ShowScene")
-            Log("Applied NumPostBufferBlurLayers=1 to CareerContainer")
+            local stageTag = Core.SafeGet(fe.careerContainer, "DefaultStageDirectoryToRequestOnConstruct")
+            snap.tree.career_container = {
+                visibility = GetWidgetVisibility(fe.careerContainer),
+                opacity = GetWidgetOpacity(fe.careerContainer),
+                hidden_by_self = Core.SafeGet(fe.careerContainer, "bIsHiddenBySelf"),
+                num_blur_layers = Core.SafeGet(fe.careerContainer, "NumPostBufferBlurLayers"),
+                stage = stageTag and Core.ToLuaString(Core.SafeGet(stageTag, "TagName")) or nil,
+            }
         end
-    elseif body == "stats test" or body == "betterui stats test" then
-        Log("Chat command '" .. msg .. "' -> running Stats Populate Test Data PoC...")
-        FuncSigCache = {}
-        StatsMockActive = true
-        RunStatsTestPoC()
-    elseif body == "stats mock" or body == "betterui stats mock" then
-        Log("Chat command '" .. msg .. "' -> running Stats Mock PoC...")
-        StatsMockActive = true
-        RunStatsMockPoC()
-    elseif body == "stats live" or body == "betterui stats live" then
-        Log("Chat command '" .. msg .. "' -> applying real local_stats.json to CareerStats...")
-        StatsMockActive = false
-        CareerStatsUI:Invalidate()
-        local fe = GetFrontEndContext(false, false)
-        local statsW = FindLiveCareerStatsScene(fe)
-        local statsData = EnsureStatsDataLoaded(true)
-        if Core.IsValidObj(statsW) and statsData ~= nil then
-            CareerStatsUI:ApplyToScene(statsW, statsData, Tracker.lastSavedRevision, true)
-        end
-    elseif body == "stats reset" or body == "betterui stats reset" then
-        Log("Chat command '" .. msg .. "' -> resetting local_stats.json...")
-        local pc = Core.GetLocalPlayerController(false, Log)
-        local ps = Core.IsValidObj(pc) and Core.SafeGet(pc, "PlayerState") or nil
-        local pk = Core.IsValidObj(ps) and Core.GetStablePlayerKey(ps) or ""
-        local _, fresh = Tracker:ResetStats(pk)
-        StatsMockActive = false
-        CachedStatsData = fresh
-        CachedStatsRev = Tracker.lastSavedRevision
-        CareerStatsUI:Invalidate()
-        local fe = GetFrontEndContext(false, false)
-        local statsW = FindLiveCareerStatsScene(fe)
-        if Core.IsValidObj(statsW) then
-            CareerStatsUI:ApplyToScene(statsW, CachedStatsData, Tracker.lastSavedRevision, true)
-        end
-    elseif body == "betterui reload" then
-        Log("Chat command '" .. msg .. "' -> reloading BetterUI config...")
-        LoadConfig()
-        ApplyAll("chat reload", true)
-    elseif body == "betterui settings" then
-        Log("Chat command '" .. msg .. "' -> triggering Settings...")
-        local fe = GetFrontEndContext(false, false)
-        if fe then TryOpenSettingsMenu(fe.mainMenu) end
-    elseif body == "betterui career" then
-        Log("Chat command '" .. msg .. "' -> switching to Career tab...")
+    end
+
+    if mode == "stats" then
+        snap.stats_detail = {
+            local_stats = CachedStatsData,
+            career_stats_scene_valid = Core.IsValidObj(FindLiveCareerStatsScene(fe)),
+        }
+    end
+
+    return snap
+end
+
+local function HandleUICommand(args, cmdCtx)
+    local sub = (args and args[1] and tostring(args[1]):lower()) or ""
+    local rest = ""
+    if cmdCtx and type(cmdCtx.raw_args) == "string" and #sub > 0 then
+        local _, after = cmdCtx.raw_args:match("^(%S+)%s*(.*)$")
+        rest = Core.Trim(after or "")
+    elseif args and #args > 1 then
+        rest = Core.Trim(table.concat(args, " ", 2))
+    end
+
+    if sub == "" or sub == "status" then
+        SendBetterUIChatFeedback(string.format("enabled=%s | settings_tab=%s | career_tab=%s | Usage: /ui [settings|career|stats <live|reset>]",
+            tostring(Config.enabled ~= false), tostring(Config.show_settings_tab ~= false), tostring(Config.show_career_tab ~= false)))
+    elseif sub == "settings" then
         local fe = GetFrontEndContext(false, false)
         if fe and Core.IsValidObj(fe.mainMenu) then
+            TryOpenSettingsMenu(fe.mainMenu)
+            Core.RecordEvent(MOD_NAME, "Opened Settings via /ui settings")
+            SendBetterUIChatFeedback("Opening Settings...")
+        else
+            SendBetterUIChatFeedback("Settings can only be opened from the Main Menu.")
+        end
+    elseif sub == "career" then
+        local fe = GetFrontEndContext(false, false)
+        if fe and Core.IsValidObj(fe.mainMenu) then
+            local triggered = false
             for _, item in ipairs(GetCachedNavItems(fe.mainMenu, false)) do
                 local txtBlock = Core.SafeGet(item, "TXT_TabName")
                 local txt = Core.IsValidObj(txtBlock) and StripRichTextTags(ReadWidgetText(txtBlock)):lower() or ""
                 if txt == "career" or txt == Core.Trim(tostring(Config.career_tab_label or "career")):lower() then
                     Core.SafeCall(item, "TriggerOnClicked")
+                    triggered = true
                     break
                 end
             end
+            Core.RecordEvent(MOD_NAME, "Switched to Career tab via /ui career")
+            SendBetterUIChatFeedback(triggered and "Switched to Career tab." or "Career tab not found in TopBar.")
+        else
+            SendBetterUIChatFeedback("Career tab is only available in the Main Menu.")
         end
+    elseif sub == "themes" or sub == "theme" or sub == "lab" then
+        SendBetterUIChatFeedback("UI Themes & Lab Dark Mode moved to CustomThemes mod. Use /theme [on|off|vanilla|<name>|list|lab <on|off>].")
+    elseif sub == "stats" then
+        local action = rest:lower()
+        if action == "live" then
+            StatsMockActive = false
+            CareerStatsUI:Invalidate()
+            local fe = GetFrontEndContext(false, false)
+            local statsW = FindLiveCareerStatsScene(fe)
+            local statsData = EnsureStatsDataLoaded(true)
+            if Core.IsValidObj(statsW) and statsData ~= nil then
+                CareerStatsUI:ApplyToScene(statsW, statsData, Tracker.lastSavedRevision, true)
+            end
+            SendBetterUIChatFeedback("Applied live local_stats.json to Career Stats.")
+        elseif action == "reset" then
+            local pc = Core.GetLocalPlayerController(false, Log)
+            local ps = Core.IsValidObj(pc) and Core.SafeGet(pc, "PlayerState") or nil
+            local pk = Core.IsValidObj(ps) and Core.GetStablePlayerKey(ps) or ""
+            local _, fresh = Tracker:ResetStats(pk)
+            StatsMockActive = false
+            CachedStatsData = fresh
+            CachedStatsRev = Tracker.lastSavedRevision
+            CareerStatsUI:Invalidate()
+            local fe = GetFrontEndContext(false, false)
+            local statsW = FindLiveCareerStatsScene(fe)
+            if Core.IsValidObj(statsW) then
+                CareerStatsUI:ApplyToScene(statsW, CachedStatsData, Tracker.lastSavedRevision, true)
+            end
+            Core.RecordEvent(MOD_NAME, "Reset local_stats.json")
+            SendBetterUIChatFeedback("Reset local Career stats.")
+        elseif action == "test" then
+            FuncSigCache = {}
+            StatsMockActive = true
+            RunStatsTestPoC()
+            SendBetterUIChatFeedback("Populated Career Stats test data.")
+        elseif action == "mock" then
+            StatsMockActive = true
+            RunStatsMockPoC()
+            SendBetterUIChatFeedback("Populated Career Stats mock data.")
+        else
+            SendBetterUIChatFeedback("Usage: /ui stats <live|reset|test|mock>")
+        end
+    else
+        SendBetterUIChatFeedback("Usage: /ui [settings|career|stats <live|reset>]")
     end
 end
 
-local ChatBus = Core.CreateChatBusSubscriber({
-    mod_name = MOD_NAME,
-    resolve_vm = function()
-        local fe = (CachedFE.rootAddr ~= "") and GetFrontEndContext(false, false) or nil
-        return ResolveFrontEndTextChatVM(fe)
-    end,
+LoadConfig()
+
+-- Register with Reborn Core (Central Slash Commands, Universal Reload F9, /inspect Blackbox)
+Core.RegisterCommand(MOD_NAME, "ui", HandleUICommand, {
+    aliases = { "betterui" },
+    usage = "/ui [settings|career|stats <live|reset>]",
+    description = "Open Settings/Career or manage local Career Stats",
 })
 
-local function PollChatCommands()
-    ChatBus.Poll(ProcessLocalChatEntryData)
-end
+Core.RegisterReload(MOD_NAME, function(reason)
+    LoadConfig()
+    local n = ApplyAll("reload:" .. tostring(reason or "reload"), true)
+    return string.format("reloaded (%d updated)", tonumber(n) or 0)
+end)
 
-LoadConfig()
+Core.RegisterInspect(MOD_NAME, function(modeArg)
+    return BuildBetterUIInspectSnapshot(modeArg)
+end)
 
 local PollCounter = 0
 local function RunPoll()
@@ -3332,83 +3492,38 @@ local function RunPoll()
     local fe = GetFrontEndContext(false, false)
     if fe then
         local ok, err = pcall(ApplyAll, "poll", false, fe)
-        if not ok then Log("ERROR in poll: " .. tostring(err)) end
-        if Tracker.match ~= nil then
-            local okT, errT = pcall(Tracker.Tick, Tracker, true)
-            if not okT then Log("ERROR in StatsTracker tick: " .. tostring(errT)) end
+        if not ok then
+            LastError = "Poll error: " .. tostring(err)
+            Log("ERROR in poll: " .. tostring(err))
+            Core.RecordEvent(MOD_NAME, LastError)
+        end
+        if Tracker.match ~= nil and not PendingFeStatsFlush then
+            PendingFeStatsFlush = true
+            Core.DelayGameThread(150, function()
+                PendingFeStatsFlush = false
+                if Tracker.match ~= nil then
+                    local okT, errT = pcall(Tracker.Tick, Tracker, true)
+                    if not okT then
+                        LastError = "StatsTracker error: " .. tostring(errT)
+                        Log("ERROR in StatsTracker tick: " .. tostring(errT))
+                        Core.RecordEvent(MOD_NAME, LastError)
+                    end
+                end
+            end)
         end
     else
-        -- In-Match: throttle StatsTracker to ~500ms (still well below respawn times, 50% less GameThread work!)
+        -- In-Match: throttle StatsTracker check to ~500ms
         if (PollCounter % 2) == 0 then
             local okT, errT = pcall(Tracker.Tick, Tracker, false)
-            if not okT then Log("ERROR in StatsTracker tick: " .. tostring(errT)) end
+            if not okT then
+                LastError = "StatsTracker error: " .. tostring(errT)
+                Log("ERROR in StatsTracker tick: " .. tostring(errT))
+                Core.RecordEvent(MOD_NAME, LastError)
+            end
         end
     end
-    pcall(PollChatCommands)
     return false
 end
-
-pcall(function()
-    RegisterConsoleCommandHandler("betterui_inspect", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(InspectBetterUI)
-            if not ok then Log("ERROR in betterui_inspect: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_reload", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(function()
-                LoadConfig()
-                ApplyAll("console reload", true)
-            end)
-            if not ok then Log("ERROR in betterui_reload: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_open_settings", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(function()
-                local fe = GetFrontEndContext(false, false)
-                if fe then TryOpenSettingsMenu(fe.mainMenu) end
-            end)
-            if not ok then Log("ERROR in betterui_open_settings: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_stats_inspect", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(function()
-                local fe = GetFrontEndContext(false, false)
-                InspectStatsScene(FindLiveCareerStatsScene(fe))
-            end)
-            if not ok then Log("ERROR in betterui_stats_inspect: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_stats_test", function()
-        ExecuteInGameThread(function()
-            FuncSigCache = {}
-            local ok, err = pcall(RunStatsTestPoC)
-            if not ok then Log("ERROR in betterui_stats_test: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_stats_mock", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(RunStatsMockPoC)
-            if not ok then Log("ERROR in betterui_stats_mock: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("betterui_match_stats", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(InspectMatchPlayerStats)
-            if not ok then Log("ERROR in betterui_match_stats: " .. tostring(err)) end
-        end)
-        return true
-    end)
-end)
 
 Core.DelayGameThread(500, function()
     if not Config.enabled then return end
@@ -3417,7 +3532,11 @@ Core.DelayGameThread(500, function()
     local pk = Core.IsValidObj(ps) and Core.GetStablePlayerKey(ps) or ""
     pcall(Tracker.EnsureInitialized, Tracker, pk)
     local ok, err = pcall(ApplyAll, "startup", false)
-    if not ok then Log("ERROR in startup: " .. tostring(err)) end
+    if not ok then
+        LastError = "Startup error: " .. tostring(err)
+        Log("ERROR in startup: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
+    end
 end)
 
 -- Event-driven zero-frame suppression for backend "recent match / not logged in" error dialog while Career Stats is open
@@ -3487,12 +3606,48 @@ pcall(function()
             end
         end)
     end)
+
+    -- Event-driven zero-frame MainMenu tab patching: ensures MainMenuTabs on reloaded CDO/instances
+    -- are unhidden BEFORE WBP_S_MainMenu_C:Construct() builds MenuNavigation->NavItemBox (e.g. after returning from a match/training).
+    NotifyOnNewObject("/Script/PortalWarsUI.PortalWarsMainMenuScene", function(mmObj)
+        if not Config.enabled then return end
+        if not Core.IsValidObj(mmObj) then return end
+        local isCdo = Core.IsCDO(mmObj)
+        PatchMainMenuTabsOn(mmObj, isCdo and "CDO(NewObject)" or "NewMainMenu", true)
+        if not isCdo then
+            if not Core.IsValidObj(CachedMainMenuCdo) then
+                LastTemplatesAppliedRev = -1
+            end
+            CachedFE.navItemsCached = nil
+            Core.DelayGameThread(1, function()
+                if Config.enabled then
+                    pcall(ApplyAll, "new_main_menu", false)
+                end
+            end)
+        end
+    end)
+end)
+
+Core.OnWorldTransition(MOD_NAME, function()
+    ResetFrontEndCache()
+    CachedStatsData = nil
+    CachedStatsRev = -1
+    CachedPlayerDataSub = nil
+    StatsPopupDismissUntil = 0.0
+    if Tracker then
+        Tracker.non_match_gs_addr = 0
+    end
 end)
 
 local interval = math.max(150, tonumber(Config.poll_interval_ms) or 250)
 Core.LoopGameThread(interval, RunPoll)
 
-Log(string.format("Ready (settings_tab=%s, career_tab=%s, avatar_gear=%s, party_xp_boost_hidden=%s | Cached O(1) mode, 0 FindAllOf!).",
+Core.RecordEvent(MOD_NAME, "Initialized", {
+    settings_tab = Config.show_settings_tab ~= false,
+    career_tab = Config.show_career_tab ~= false,
+})
+
+Log(string.format("Ready (settings_tab=%s, career_tab=%s, avatar_gear=%s, party_xp_boost_hidden=%s | Cached O(1) mode | /ui, /reload BetterUI, /inspect BetterUI [tree|stats]).",
     tostring(Config.show_settings_tab),
     tostring(Config.show_career_tab),
     tostring(Config.promote_quickaccess_settings_button),

@@ -1,0 +1,69 @@
+{
+  "schema_version": 2,
+  "name": "The Lab Dark Mode Only",
+  "author": "Corellan",
+  "description": "Keeps all FrontEnd menus 100% vanilla (0ms scan) and applies a customizable Dark Mode only to The Lab.",
+
+  "screens": {
+    "navigation": false,
+    "home": false,
+    "lobby": false,
+    "weapons": false,
+    "locker": false,
+    "career": false,
+    "settings": false,
+    "social": false,
+
+    "lab": {
+      "enabled": true,
+
+      "panels": {
+        "background": "#1B192C",
+        "header": "#232038",
+        "border": "#363152",
+        "title_text": "#FFFFFF",
+        "gradient_top": "#4D88FF",
+        "gradient_bottom": "#3A70EF"
+      },
+
+      "buttons": {
+        "background": "#26233D",
+        "active": "#3A70EF",
+        "text": "#ECEFF4",
+        "icon": "#D8DCE8",
+        "active_icon": "#FFFFFF",
+        "gradient_1": "#4D88FF",
+        "gradient_2": "#3A70EF"
+      },
+
+      "tabs": {
+        "background": false,
+        "text": false
+      },
+
+      "inputs": {
+        "background": "#131120",
+        "text": "#FFFFFF",
+        "icon": "#B5B0D4"
+      },
+
+      "lists": {
+        "text": "#ECEFF4",
+        "icon": "#D8DCE8",
+        "selected_background": "#4D88FF59",
+        "selected_border": "#4D88FF",
+        "tile_label_background": "#232038",
+        "tile_label_text": "#FFFFFF"
+      },
+
+      "budget": {
+        "background": "#1B192C",
+        "bar_background": "#131120",
+        "bar_fill": "#4D88FF",
+        "bar_tip": "#D9D9D9",
+        "title_text": "#FFFFFF",
+        "value_text": false
+      }
+    }
+  }
+}

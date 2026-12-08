@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "map_name": "Zenith_Main",
+  "raw_map_path": "/MAP_Zenith/Zenith_Main",
+  "centroid": [-705.85, 1248.25, 93.91],
+  "median_z": 300.00,
+  "map_radius": 5204.05,
+  "peek_walls": [1, 2, 8, 3, 5, 6, 7, 4],
+  "objective_walls": [5, 3, 4, 11, 2, 6, 9],
+  "escape_walls": [1, 0, 5, 12, 7, 8, 3, 10, 11, 4, 2, 6, 9],
+  "spawns": [[3250.00, -100.00, 90.00, 0], [3100.00, -2650.00, 190.00, 0], [3800.00, 200.00, 497.00, 0], [350.00, -2550.00, 490.00, 0], [3750.00, 1100.00, 490.00, 0], [-350.00, -2300.00, 490.00, 0], [350.00, -2300.00, 490.00, 0], [-150.00, 4200.00, 480.00, 0], [850.00, -500.00, 95.00, 0], [2800.00, -400.00, 120.00, 0], [2400.00, 2700.00, 395.00, 0], [3000.00, 2800.00, 395.00, 0], [-2800.00, -400.00, 120.00, 0], [-1450.00, 3400.00, 395.00, 0], [-850.00, -500.00, 95.00, 0], [-2400.00, 2700.00, 395.00, 0], [-400.00, -2800.00, 495.00, 0]],
+  "objectives": [{"p":[2050.00,-2300.00,100.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[2650.00,3100.00,300.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[0.00,-2350.00,400.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[0.00,500.00,0.00],"l":"BP_BombSpawner_Neutral_C"}, {"p":[-1494.20,-2573.50,100.00],"l":"BP_BombPlantZone_Team_C"}, {"p":[-1230.00,3000.00,300.00],"l":"BP_BombPlantZone_Team_C"}],
+  "walls": [
+    {"id":0,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_51","p":[0.00,5300.00,-870.00],"n":[-0.00,0.00,1.00],"e":[100.00,100.00,120.00],"hz":-1170.00,"ds":false,"ln":true,"ai":true,"hg":false,"ps":2.71,"os":0.00,"es":4.05,"flank":[4,9,3,2,10],"short":[5,11,3,4]},
+    {"id":1,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_50","p":[106.00,6355.00,680.50],"n":[0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":380.50,"ds":false,"ln":false,"ai":true,"hg":true,"ps":6.98,"os":0.00,"es":5.20,"flank":[9,2,10,6,0],"short":[5,11,4,3]},
+    {"id":2,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_5","p":[810.00,1700.00,300.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":0.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":5.01,"os":2.51,"es":1.23,"flank":[9,4,11,10,5],"short":[5,7,1,4]},
+    {"id":3,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_49","p":[1550.00,-200.00,0.00],"n":[-1.00,-0.00,0.00],"e":[100.00,100.00,120.00],"hz":-300.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":4.38,"os":3.00,"es":2.06,"flank":[9,6,10,4,5],"short":[1,0,7,10]},
+    {"id":4,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_48","p":[-1550.00,-200.00,0.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-300.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.71,"os":3.00,"es":1.29,"flank":[6,2,3,5,0],"short":[1,0,5,3]},
+    {"id":5,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_47","p":[510.00,-2300.00,405.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":105.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":4.20,"os":4.44,"es":2.89,"flank":[6,2,9,10,3],"short":[1,0,6,7]},
+    {"id":6,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_46","p":[-550.00,2760.00,300.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":0.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":4.18,"os":2.41,"es":1.18,"flank":[4,11,5,9,3],"short":[5,3,4,11]},
+    {"id":7,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_45","p":[-3957.10,1157.10,400.00],"n":[0.71,-0.71,0.00],"e":[100.00,100.00,120.00],"hz":100.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.98,"os":0.00,"es":2.51,"flank":[2,3,5,6,11],"short":[5,3,12,1]},
+    {"id":8,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_22","p":[-3375.00,-201.00,1.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-299.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":4.46,"os":0.00,"es":2.34,"flank":[2,6,3,5,12],"short":[1,5,3,0]},
+    {"id":9,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_21","p":[-1300.00,1010.00,0.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":-300.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.15,"os":2.23,"es":0.50,"flank":[2,3,6,5,12],"short":[5,1,3,0]},
+    {"id":10,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_20","p":[-2490.00,1650.00,0.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-300.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.00,"os":1.00,"es":1.41,"flank":[2,3,5,11,6],"short":[5,3,12,1]},
+    {"id":11,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_2","p":[-1200.00,-510.00,0.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":-300.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.82,"os":2.61,"es":1.41,"flank":[6,2,3,5,10],"short":[1,0,5,6]},
+    {"id":12,"path":"/MAP_Zenith/ZEN_Sublevels/Zenith_Game_Portals.Zenith_Game_Portals:PersistentLevel.BP_PortalWall_V5_C_11","p":[2270.00,-293.90,4.30],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-295.70,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.25,"os":0.84,"es":2.58,"flank":[9,6,10,4,5],"short":[1,7,0,10]}
+  ]
+}

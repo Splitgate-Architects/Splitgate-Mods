@@ -92,7 +92,6 @@ function CareerStats.New(opts)
         local vm = Core.SafeGet(statsW, "DataContext")
         if not Core.IsValidObj(vm) then return false end
 
-        SyncCategoryButtonsLabel(statsW)
         local catTag = Core.SafeGet(vm, "SelectedLayoutCategoryTag")
         local catTagStr = catTag and Core.ToLuaString(Core.SafeGet(catTag, "TagName")) or "GameStatsFilter.Category.All"
         local catKey = CategoryFromTag(catTagStr, self.thirdCategory)
@@ -101,30 +100,29 @@ function CareerStats.New(opts)
             self.Log(string.format("Active Stats filter: cat=%s (tag='%s')", tostring(catKey), tostring(catTagStr)))
         end
 
-        -- Pre-compute expected SPM list so heal guard can verify Switcher_AverageScores state
-        local spmList = {}
-        for _, rm in ipairs(statsData.recent_matches or {}) do
-            if catKey == "overall" or rm.category == catKey then
-                spmList[#spmList + 1] = tonumber(rm.spm) or 0.0
-            end
-        end
-
         local applyKey = string.format("%s:%s:%d:%s",
-            Core.GetAddressKey(statsW), catKey, tonumber(trackerRevision) or 0, tostring(statsData.updated_at or 0))
+            Core.GetAddress(statsW), catKey, tonumber(trackerRevision) or 0, tostring(statsData.updated_at or 0))
 
         local ovWait = Core.SafeGet(statsW, "Overlay_WaitingForScores")
         local ovPop  = Core.SafeGet(statsW, "Overlay_Populated")
         local swAvg  = Core.SafeGet(statsW, "Switcher_AverageScores")
 
         if not force and self.lastAppliedKey == applyKey then
-            -- Fast O(1) self-healing guard: recover if C++ async backend failure reset widgets back to '-' or index 0!
+            local now = os.clock()
+            if (now - (self.lastHealCheckAt or 0)) < 1.5 then
+                return false
+            end
+            self.lastHealCheckAt = now
+
+            -- Fast O(1) self-healing guard (throttled to 1.5s): recover if C++ async backend failure reset widgets
+            SyncCategoryButtonsLabel(statsW)
             local needsHeal = false
             if Core.IsValidObj(ovWait) then
                 local okV, wVis = Core.SafeCall(ovWait, "GetVisibility")
                 if not okV then wVis = Core.SafeGet(ovWait, "Visibility") end
                 if wVis ~= VIS_COLLAPSED then needsHeal = true end
             end
-            if not needsHeal and #spmList > 0 and Core.IsValidObj(swAvg) then
+            if not needsHeal and self.lastHasSpm and Core.IsValidObj(swAvg) then
                 local okSw, swIdx = Core.SafeCall(swAvg, "GetActiveWidgetIndex")
                 if okSw and swIdx ~= (self.lastGraphPageIdx or 0) then needsHeal = true end
             end
@@ -148,7 +146,19 @@ function CareerStats.New(opts)
             end
             self.Log("Detected C++ backend reset on CareerStats (" .. catKey .. ") -> healing from local_stats.json")
         end
+
+        SyncCategoryButtonsLabel(statsW)
         self.lastAppliedKey = applyKey
+        self.lastHealCheckAt = os.clock()
+
+        -- Pre-compute expected SPM list only when applying
+        local spmList = {}
+        for _, rm in ipairs(statsData.recent_matches or {}) do
+            if catKey == "overall" or rm.category == catKey then
+                spmList[#spmList + 1] = tonumber(rm.spm) or 0.0
+            end
+        end
+        self.lastHasSpm = (#spmList > 0)
 
         Core.SafeSet(statsW, "NumRecentMatches", 0)
 

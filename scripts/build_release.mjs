@@ -122,27 +122,17 @@ function copyFileClean(src, dst) {
 function shouldIncludeUe4ssItem(rel, entry) {
   const isDir = entry.isDirectory();
 
-  // Always keep LoadingScreen Scripts & config.json even if .gitignore has LoadingScreen/*
-  if (
-    rel === "ue4ss/SplitgateMods/LoadingScreen" ||
-    /^ue4ss\/SplitgateMods\/LoadingScreen\/(Scripts|config\.json)/i.test(rel)
-  ) {
-    return true;
-  }
-  if (/^ue4ss\/SplitgateMods\/LoadingScreen\/loading\/.+/i.test(rel) && entry.name !== ".gitkeep") {
-    return false;
-  }
-  if (/^ue4ss\/SplitgateMods\/LoadingScreen\/.*\.(png|jpg|jpeg)$/i.test(rel)) {
-    return false;
-  }
-
-  // Respect .gitignore (with exception of UE4SS.dll / dwmapi.dll if ever added there)
+  // Respect .gitignore rules (runtime dirs, caches, music/maps/loading assets, logs, etc.)
   if (isGitignored(rel, isDir)) return false;
 
+  // Exclude C++ plugin source folders from player release ZIP (compiled DLLs are included)
+  if (isDir && /^ue4ss\/SplitgateMods\/[^/]+\/native$/i.test(rel)) return false;
+
   // Extra release safety exclusions
-  if (rel === "ue4ss/SplitgateMods/BetterFOV") return false;
-  if (rel === "ue4ss/SplitgateMods/WallRun/wallrun_native.old.dll") return false;
-  if (/\.(log|orig)$/i.test(entry.name)) return false;
+  if (/^ue4ss\/SplitgateMods\/LoadingScreen\/[^/]+\.(png|jpg|jpeg|webp)$/i.test(rel)) return false;
+  if (/^ue4ss\/SplitgateMods\/BetterSpectator\/_live(\/|$)/i.test(rel)) return false;
+  if (/^ue4ss\/SplitgateMods\/BetterSpectator\/cameras\/.+/i.test(rel) && entry.name !== ".gitkeep") return false;
+  if (/\.(log|orig|bak)$/i.test(entry.name)) return false;
 
   return true;
 }
@@ -168,16 +158,16 @@ for (const docFile of ["LICENSE", "README.md", "THIRD_PARTY_LICENSES.md"]) {
   copyFileClean(join(REPO_ROOT, docFile), join(stageDir, docFile));
 }
 
-// 4. Copy Splitgate Reborn/ payload (dwmapi.dll, install_patch.bat, ue4ss/)
+// 4. Copy Splitgate Reborn/ payload (dwmapi.dll, ue4ss/)
 copyFileClean(join(REPO_ROOT, "dwmapi.dll"), join(payloadDir, "dwmapi.dll"));
-copyFileClean(join(REPO_ROOT, "install_patch.bat"), join(payloadDir, "install_patch.bat"));
 copyDirFiltered(join(REPO_ROOT, "ue4ss"), join(payloadDir, "ue4ss"));
 
-// Ensure clean empty templates for HostAdmin banlist.json & whitelist.json in release
-const hostAdminDst = join(payloadDir, "ue4ss", "SplitgateMods", "HostAdmin");
-if (existsSync(hostAdminDst)) {
-  writeFileSync(join(hostAdminDst, "banlist.json"), '{\n  "version": 1,\n  "bans": []\n}\n', "utf8");
-  writeFileSync(join(hostAdminDst, "whitelist.json"), '{\n  "version": 1,\n  "whitelisted_ids": []\n}\n', "utf8");
+// Ensure clean empty templates for LobbyHost banlist/whitelist/trusted JSONs in release
+const lobbyHostDst = join(payloadDir, "ue4ss", "SplitgateMods", "LobbyHost");
+if (existsSync(lobbyHostDst)) {
+  writeFileSync(join(lobbyHostDst, "banlist.json"), '{\n  "version": 1,\n  "bans": []\n}\n', "utf8");
+  writeFileSync(join(lobbyHostDst, "whitelist.json"), '{\n  "version": 1,\n  "players": []\n}\n', "utf8");
+  writeFileSync(join(lobbyHostDst, "trusted.json"), '{\n  "version": 1,\n  "players": []\n}\n', "utf8");
 }
 
 // 5. Generate SHA256SUMS.txt inside stageDir (for all DLLs inside Splitgate Reborn/)
@@ -205,14 +195,14 @@ const innerSumLines = dllFiles.map((f) => {
 });
 writeFileSync(join(stageDir, "SHA256SUMS.txt"), innerSumLines.join("\n") + "\n", "utf8");
 
-// 6. Create ZIP archive via PowerShell Compress-Archive
+// 6. Create ZIP archive via .NET ZipFile (fast, consistent with build_assets.mjs)
 console.log(`Creating ZIP -> ${relative(REPO_ROOT, zipPath)}...`);
 execFileSync(
   "powershell.exe",
   [
     "-NoProfile",
     "-Command",
-    `$ProgressPreference = 'SilentlyContinue'; Compress-Archive -Path "${stageDir}\\*" -DestinationPath "${zipPath}" -CompressionLevel Optimal`,
+    `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory("${stageDir}", "${zipPath}", [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
   ],
   { stdio: "inherit" }
 );

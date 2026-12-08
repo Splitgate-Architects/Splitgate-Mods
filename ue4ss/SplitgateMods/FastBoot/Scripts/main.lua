@@ -9,7 +9,7 @@
 --   4) Auto-bypasses "Press Any Key" / Welcome prompt via C++
 --      UPortalWarsUILoginViewModel:Login() when LoginState == Welcome (1)
 --   5) Shuts down immediately once WBP_S_MainMenu_C appears (0% CPU in-game!)
---   6) Console helper `fastboot_inspect` for live startup widget diagnostics
+--   6) Reborn Core: `/reload FastBoot` (`F10`) & `/inspect FastBoot`
 -- ============================================================================
 
 local MOD_NAME = "FastBoot"
@@ -39,6 +39,10 @@ local DEFAULT_CONFIG = {
     skip_bootflow_screens = true,
     stop_intro_bink_movies = true,
     auto_skip_login_prompt = true,
+    hide_title_logo = false,
+    hide_loading_spinner = false,
+    native_splash = false,
+    native_splash_spinner = true,
     max_boot_seconds = 30.0,
     poll_interval_ms = 250,
     debug_logging = false,
@@ -61,7 +65,59 @@ local LoopDone = false
 local PatchedBootFlowCDO = false
 local BootFlowStateByAddr = {}  -- addr -> { seenAt, step, lastActAt }
 local StoppedBinkUrls = {}      -- url -> true
+local HiddenWidgetAddrs = {}    -- addr -> true
+local PatchedTitleLogoTpl = false
+local PatchedSpinnerTpl = false
 local LastLoginAttemptAt = -10
+local BootActionsTaken = {}
+local MainMenuReachedAt = nil
+local MainMenuSceneName = nil
+local LastError = nil
+
+local function RecordBootAction(msg, extra)
+    BootActionsTaken[#BootActionsTaken + 1] = msg
+    Core.RecordEvent(MOD_NAME, msg, extra)
+end
+local SplashShowFn = nil
+local SplashHideFn = nil
+local SplashEnableSpinnerFn = nil
+local SplashDisableSpinnerFn = nil
+local SplashLoaded = false
+
+local function InitNativeSplash()
+    if SplashLoaded then return end
+    SplashLoaded = true
+    local dllPath = (MOD_DIR .. "fastboot_splash.dll"):gsub("/", "\\")
+    if not Core.FileExists(MOD_DIR .. "fastboot_splash.dll") then return end
+    local ok1, fnShow = pcall(package.loadlib, dllPath, "fb_splash_show")
+    local ok2, fnHide = pcall(package.loadlib, dllPath, "fb_splash_hide")
+    local ok3, fnEnSp = pcall(package.loadlib, dllPath, "fb_splash_enable_spinner")
+    local ok4, fnDisSp = pcall(package.loadlib, dllPath, "fb_splash_disable_spinner")
+    if ok1 and type(fnShow) == "function" then SplashShowFn = fnShow end
+    if ok2 and type(fnHide) == "function" then SplashHideFn = fnHide end
+    if ok3 and type(fnEnSp) == "function" then SplashEnableSpinnerFn = fnEnSp end
+    if ok4 and type(fnDisSp) == "function" then SplashDisableSpinnerFn = fnDisSp end
+end
+
+local function ShowNativeSplash()
+    if Config.native_splash ~= true then return end
+    InitNativeSplash()
+    if Config.native_splash_spinner == false then
+        if SplashDisableSpinnerFn then pcall(SplashDisableSpinnerFn) end
+    else
+        if SplashEnableSpinnerFn then pcall(SplashEnableSpinnerFn) end
+    end
+    if SplashShowFn then
+        pcall(SplashShowFn)
+        Log("Showing native splash overlay.")
+    end
+end
+
+local function HideNativeSplash()
+    if SplashHideFn then
+        pcall(SplashHideFn)
+    end
+end
 
 local function LoadConfig()
     Config = Core.LoadJsonConfig(MOD_DIR .. "config.json", DEFAULT_CONFIG, Log)
@@ -118,6 +174,92 @@ local function TryPatchBootFlowCDO()
         return true
     end
     return false
+end
+
+--- Helper: Collapses and fades out a UWidget (ESlateVisibility::Collapsed = 1).
+local function HideWidget(widget, label)
+    if not Core.IsValidObj(widget) then return false end
+    local addr = Core.GetAddressKey(widget)
+    if HiddenWidgetAddrs[addr] then return false end
+
+    local okCall = Core.SafeCall(widget, "SetVisibility", 1)
+    local okVis = Core.SafeSet(widget, "Visibility", 1)
+    Core.SafeSet(widget, "RenderOpacity", 0.0)
+    if okCall or okVis then
+        HiddenWidgetAddrs[addr] = true
+        Log(string.format("Hid [%s] %s", tostring(label), Core.GetObjFullName(widget)))
+        return true
+    end
+    return false
+end
+
+--- Optional: Hide Splitgate title logo on splash/login screen (and boot logo widgets).
+local function HideTitleLogo()
+    if Config.hide_title_logo ~= true then return end
+
+    if not PatchedTitleLogoTpl then
+        local okBrand, titleBink = pcall(StaticFindObject,
+            "/Game/UI/Common/Widgets/WBP_Brand_PatternAndGradient.WBP_Brand_PatternAndGradient_C:WidgetTree.WBP_SplitgateTitleBink")
+        if okBrand and Core.IsValidObj(titleBink) then
+            HideWidget(titleBink, "Template:TitleLogo")
+            PatchedTitleLogoTpl = true
+        end
+        local okTitle, splitTitle = pcall(StaticFindObject,
+            "/Game/UI/Common/Widgets/WBP_SplitgateTitleBink.WBP_SplitgateTitleBink_C:WidgetTree.Splitgate_Title")
+        if okTitle and Core.IsValidObj(splitTitle) then
+            HideWidget(splitTitle, "Template:Splitgate_Title")
+        end
+    end
+
+    for _, clsName in ipairs({ "WBP_SplitgateTitleBink_C", "WBP_LogoBink_C" }) do
+        local okList, list = pcall(FindAllOf, clsName)
+        if okList and type(list) == "table" then
+            for _, w in ipairs(list) do
+                if Core.IsValidObj(w) and not Core.IsCDO(w) then
+                    local full = Core.GetObjFullName(w)
+                    if full:find("/Engine/Transient.", 1, true) and not full:find(":WidgetTree.", 1, true) then
+                        HideWidget(w, "Live:" .. clsName)
+                    end
+                end
+            end
+        end
+    end
+end
+
+--- Optional: Hide loading screen spinner icon (during boot/loading screen).
+local function HideLoadingSpinner()
+    if Config.hide_loading_spinner ~= true then return end
+
+    if not PatchedSpinnerTpl then
+        for _, tplPath in ipairs({
+            "/Game/UI/Loading/WBP_S_LoadingSpinnerSplitgate2.WBP_S_LoadingSpinnerSplitgate2_C:WidgetTree.WBP_LoadingSpinnerSplitgate2_InlineWidget",
+            "/Game/UI/Loading/WBP_S_LoadingSpinner_BotRight.WBP_S_LoadingSpinner_BotRight_C:WidgetTree.WBP_LoadingSpinnerSplitgate2_InlineWidget",
+        }) do
+            local okTpl, tplSpinner = pcall(StaticFindObject, tplPath)
+            if okTpl and Core.IsValidObj(tplSpinner) then
+                HideWidget(tplSpinner, "Template:LoadingSpinner")
+                PatchedSpinnerTpl = true
+            end
+        end
+    end
+
+    for _, clsName in ipairs({
+        "WBP_LoadingSpinnerSplitgate2_InlineWidget_C",
+        "WBP_S_LoadingSpinner_BotRight_C",
+        "WBP_S_LoadingSpinnerSplitgate2_C",
+    }) do
+        local okList, spinners = pcall(FindAllOf, clsName)
+        if okList and type(spinners) == "table" then
+            for _, w in ipairs(spinners) do
+                if Core.IsValidObj(w) and not Core.IsCDO(w) then
+                    local full = Core.GetObjFullName(w)
+                    if full:find("/Engine/Transient.", 1, true) and not full:find(":WidgetTree.", 1, true) then
+                        HideWidget(w, "Live:" .. clsName)
+                    end
+                end
+            end
+        end
+    end
 end
 
 --- Step 2: Stop pre-login Bink logo/intro movies on singleton /Game/Movies/Bink/BinkMediaPlayer.
@@ -207,12 +349,12 @@ local function SkipLiveBootFlow(now)
                 .. " (BootFlowState=" .. tostring(Core.SafeGet(bf, "BootFlowState")) .. ")")
         end
 
-        -- Wait 0.40s after first seeing the widget so Construct finishes cleanly,
+        -- Wait 0.15s after first seeing the widget so Construct finishes cleanly,
         -- then invoke GoToLogin() ONCE (calling it twice would trigger a duplicate scene transition!).
         local age = now - st.seenAt
         local sinceLast = now - st.lastActAt
 
-        if st.step == 0 and age >= 0.40 then
+        if st.step == 0 and age >= 0.15 then
             st.lastActAt = now
             st.step = 1
             local okCall, errCall = Core.SafeCall(bf, "GoToLogin")
@@ -317,40 +459,71 @@ local function IsMainMenuReached()
     return false, nil
 end
 
---- Diagnostic helper: `fastboot_inspect` (100% read-only property inspection).
-local function InspectStartupWidgets()
-    Log("=== FastBoot Diagnostic Inspect ===")
+--- Reborn Core Inspect Snapshot (`/inspect FastBoot`)
+local function BuildInspectSnapshot()
+    local binkUrl = nil
     local okAsset, assetMP = pcall(StaticFindObject, "/Game/Movies/Bink/BinkMediaPlayer.BinkMediaPlayer")
     if okAsset and Core.IsValidObj(assetMP) then
-        Log("  Asset BinkMediaPlayer: URL=" .. Core.ToLuaString(Core.SafeGet(assetMP, "URL")))
+        binkUrl = Core.ToLuaString(Core.SafeGet(assetMP, "URL"))
     end
 
     local bfs = FindLiveBootFlowWidgets()
-    Log(string.format("  Live BootFlow (via NamedSlot): %d", #bfs))
+    local liveBootFlows = {}
     for _, bf in ipairs(bfs) do
-        Log(string.format("    %s | State=%s Epilepsy=%s Logo=%s",
-            Core.GetObjFullName(bf),
-            tostring(Core.SafeGet(bf, "BootFlowState")),
-            tostring(Core.SafeGet(bf, "EpilepsyScreenDuration")),
-            tostring(Core.SafeGet(bf, "LogoScreenDuration"))))
+        liveBootFlows[#liveBootFlows + 1] = {
+            name = Core.GetObjFullName(bf),
+            boot_flow_state = Core.SafeGet(bf, "BootFlowState"),
+            epilepsy_duration = Core.SafeGet(bf, "EpilepsyScreenDuration"),
+            logo_duration = Core.SafeGet(bf, "LogoScreenDuration"),
+        }
     end
 
+    local loginStates = {}
     local okL, vms = pcall(FindAllOf, "PortalWarsUILoginViewModel")
-    local lCnt = (okL and type(vms) == "table") and #vms or 0
-    Log(string.format("  PortalWarsUILoginViewModel: %d", lCnt))
-    if lCnt > 0 then
+    if okL and type(vms) == "table" then
         for _, o in ipairs(vms) do
             if Core.IsValidObj(o) and not Core.IsCDO(o) then
                 local st = Core.SafeGet(o, "LoginState")
-                Log(string.format("    %s | LoginState=%s (%s)",
-                    Core.GetObjFullName(o), tostring(st), tostring(LOGIN_STATE_NAMES[tonumber(st)] or "?")))
+                loginStates[#loginStates + 1] = {
+                    name = Core.GetObjFullName(o),
+                    state = st,
+                    state_name = LOGIN_STATE_NAMES[tonumber(st)] or "?",
+                }
             end
         end
     end
 
     local reached, mmName = IsMainMenuReached()
-    Log("  MainMenuReached: " .. tostring(reached) .. (mmName and (" (" .. mmName .. ")") or ""))
-    Log("===================================")
+    local stoppedUrls = {}
+    for u, _ in pairs(StoppedBinkUrls) do stoppedUrls[#stoppedUrls + 1] = u end
+    table.sort(stoppedUrls)
+
+    return {
+        config = {
+            enabled = Config.enabled ~= false,
+            skip_bootflow_screens = Config.skip_bootflow_screens ~= false,
+            stop_intro_bink_movies = Config.stop_intro_bink_movies ~= false,
+            auto_skip_login_prompt = Config.auto_skip_login_prompt ~= false,
+            hide_title_logo = Config.hide_title_logo == true,
+            hide_loading_spinner = Config.hide_loading_spinner == true,
+            native_splash = Config.native_splash == true,
+            max_boot_seconds = Config.max_boot_seconds,
+            poll_interval_ms = Config.poll_interval_ms,
+        },
+        state = {
+            watcher_stopped = LoopDone == true,
+            cdo_patched = PatchedBootFlowCDO == true,
+            main_menu_reached = reached == true,
+            main_menu_reached_elapsed_sec = MainMenuReachedAt,
+            main_menu_scene = mmName or MainMenuSceneName,
+            bink_url = binkUrl,
+            stopped_bink_urls = stoppedUrls,
+            live_bootflows = liveBootFlows,
+            login_vms = loginStates,
+            boot_actions_taken = BootActionsTaken,
+        },
+        last_error = LastError,
+    }
 end
 
 local function BootTick()
@@ -371,67 +544,85 @@ local function BootTick()
     local reached, mmName = IsMainMenuReached()
     if reached then
         LoopDone = true
-        Log(string.format("Main Menu reached in %.1fs (%s) - stopping FastBoot watcher (0%% CPU).", elapsed, tostring(mmName)))
+        MainMenuReachedAt = math.floor(elapsed * 100) / 100
+        MainMenuSceneName = mmName
+        HideNativeSplash()
+        local msg = string.format("Main Menu reached in %.1fs - watcher stopped (0%% CPU)", elapsed)
+        Log(msg .. " (" .. tostring(mmName) .. ")")
+        RecordBootAction(msg)
         return
     end
 
     -- 2) Timeout guard
     if elapsed >= maxSec then
         LoopDone = true
-        Log(string.format("Boot window expired (%.1fs >= %.1fs) - stopping FastBoot watcher.", elapsed, maxSec))
+        HideNativeSplash()
+        local msg = string.format("Boot window expired (%.1fs >= %.1fs) - watcher stopped", elapsed, maxSec)
+        Log(msg)
+        RecordBootAction(msg)
         return
     end
 
-    -- 3) Apply startup skips
-    TryPatchBootFlowCDO()
-    StopBootBinkMovies()
+    -- 3) Apply startup skips & optional visual hides
+    if not PatchedBootFlowCDO and TryPatchBootFlowCDO() then
+        RecordBootAction("Patched BootFlow CDO timers")
+    end
+    if StopBootBinkMovies() > 0 then
+        RecordBootAction("Stopped boot Bink movie")
+    end
+    HideTitleLogo()
+    HideLoadingSpinner()
     SkipLiveBootFlow(now)
-    TryAutoLogin(now)
+    if TryAutoLogin(now) then
+        RecordBootAction("Auto-bypassed Welcome login prompt")
+    end
 end
 
 LoadConfig()
 
-pcall(function()
-    RegisterConsoleCommandHandler("fastboot_inspect", function()
-        ExecuteInGameThread(function()
-            pcall(InspectStartupWidgets)
-        end)
-        return true
-    end)
+Core.RegisterReload(MOD_NAME, function()
+    LoadConfig()
+    HiddenWidgetAddrs = {}
+    PatchedTitleLogoTpl = false
+    PatchedSpinnerTpl = false
+    Log(string.format("Reloaded config (enabled=%s, hide_title_logo=%s, hide_loading_spinner=%s, max_boot_seconds=%.0f).",
+        tostring(Config.enabled), tostring(Config.hide_title_logo), tostring(Config.hide_loading_spinner), tonumber(Config.max_boot_seconds) or 30))
+    return string.format("enabled=%s, watcher_stopped=%s", tostring(Config.enabled ~= false), tostring(LoopDone))
 end)
 
-pcall(function()
-    RegisterConsoleCommandHandler("fastboot_reload", function()
-        ExecuteInGameThread(function()
-            LoadConfig()
-            Log(string.format("Reloaded config (enabled=%s, max_boot_seconds=%.0f).",
-                tostring(Config.enabled), tonumber(Config.max_boot_seconds) or 30))
-        end)
-        return true
-    end)
+Core.RegisterInspect(MOD_NAME, function()
+    return BuildInspectSnapshot()
 end)
 
 local function RunPatchBootCDO()
     pcall(TryPatchBootFlowCDO)
+    pcall(HideTitleLogo)
+    pcall(HideLoadingSpinner)
 end
 
 local function RunBootTick()
     if LoopDone then return true end
     local ok, err = pcall(BootTick)
     if not ok then
+        LastError = "BootTick error: " .. tostring(err)
         Log("ERROR in BootTick: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
     end
     return LoopDone == true
 end
 
-if Config.enabled then
-    Core.DelayGameThread(500, RunPatchBootCDO)
+Core.RecordEvent(MOD_NAME, "Initialized", { enabled = Config.enabled ~= false, max_boot_seconds = Config.max_boot_seconds })
 
-    local interval = math.max(150, tonumber(Config.poll_interval_ms) or 250)
+if Config.enabled then
+    ShowNativeSplash()
+    Core.DelayGameThread(100, RunPatchBootCDO)
+
+    local interval = math.max(50, tonumber(Config.poll_interval_ms) or 100)
     Core.LoopGameThread(interval, RunBootTick)
 
-    Log(string.format("Ready (active for up to %.0fs until Main Menu, poll=%dms, console='fastboot_inspect').",
+    Log(string.format("Ready (active for up to %.0fs until Main Menu, poll=%dms | /reload FastBoot, /inspect FastBoot).",
         tonumber(Config.max_boot_seconds) or 30, interval))
 else
+    LoopDone = true
     Log("Disabled in config.json.")
 end

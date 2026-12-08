@@ -1,28 +1,27 @@
 -- ============================================================================
--- BetterBots (SplitgateMods) — Stage 3: Full 100% Host-Only C++ Bot Engine
+-- BetterBots 2.0 (SplitgateMods) — Smarter Imitation AI, Active Portal
+-- Awareness, Host-Only Bot Skins & Zero-FPS-Drop Hardening
 -- Target: Splitgate 2 / Splitgate: Arena Reloaded (PortalWars2, UE 5.5.4)
 --
--- Switchable Brain Modes (`brain_mode` in config.json or `!bots mode ...`):
---   1. "custom_cpp": Cleanly disables 1047's heavy HTN planner (+ optional
---      stock perception tick) per bot and runs our multithreaded C++
---      Utility-AI / FSM + AI-LOD (Hot/Warm/Cold) + Precomputed Map-Portal-Graph
---      engine with an ultra-thin O(1) GameThread actuator (NavMesh MoveTo,
---      strafe/jump/crouch, <=K budgeted LOS traces, smooth human-like aim,
---      auto-discovered GAS abilities, & unstuck watchdog). Automatic safe
---      fallback to "hybrid" on unsupported modes or missing ability hooks.
---   2. "hybrid": Keeps stock HTN combat/NavMesh active while injecting
---      C++ Director Map-Portal-Graph portal tactics into BB_Bot_Main_V2.
---   3. "vanilla_unlocked": Stage 1 stock unlocker only (A/B benchmark baseline).
+-- Architecture:
+--   - 100% Host-Only: Unmodded P2P clients need zero mods; non-hosts run with
+--     guaranteed 0.0 ms overhead (DLL & AI never start on NM_Client).
+--   - Switchable Brain Modes (`ai.brain_mode` or `/bots mode ...`):
+--       1. "hybrid" (recommended): Stock HTN combat/NavMesh + C++ Director
+--          Map-Portal-Graph & Human Playbook portal plays (latched cleanly).
+--       2. "custom_cpp": Full multithreaded C++ Utility-AI / FSM + AI-LOD
+--          with multi-spec GAS ability actuation & active portal counterplay.
+--       3. "vanilla_unlocked": Stock unlocker baseline for A/B testing.
+--   - Host-Only Bot Skins (`bot_skins.lua`): Match-persistent official outfits
+--     (character + weapon + portal skins) for bots only; never touches humans.
+--   - Human Playbook Imitation (`bot_playbook.lua`): Learns human portal pairs
+--     & hotspots in RAM (zero combat disk I/O; flushes on match end / save).
+--   - Internal Tactical & Weapon Events (`BetterBotsEvents` + `/inspect`).
 --
--- Controls:
---   Console: betterbots_mode <custom|hybrid|vanilla>, betterbots_bench,
---            betterbots_director_stats, betterbots_inspect,
---            betterbots_scan_map, betterbots_reload, betterbots_apply,
---            betterbots_restore
---   Chat (via Core.CreateChatBusSubscriber, Host only):
---            !bots mode custom|hybrid|vanilla | !bots bench | !bots stats |
---            !bots inspect | !bots scan | !bots reload | !bots on|off
---            (conflict-free aliases: !bb mode|bench|stats|inspect|scan|reload)
+-- Controls (Reborn Core v2.0.0):
+--   Slash Commands: /bots [mode|skill|skins|playbook|bench|stats|scan|apply|on|off]
+--                   (alias: /bb ...)
+--   Reload / Inspect: /reload BetterBots (or global F9) | /inspect BetterBots
 -- ============================================================================
 
 local MOD_NAME = "BetterBots"
@@ -44,22 +43,34 @@ end
 
 local MOD_DIR = BootstrapShared()
 local MOD_DIR_WIN = MOD_DIR:gsub("/", "\\"):gsub("\\+$", "")
+local MAPS_DIR = MOD_DIR .. "maps/"
 local RUNTIME_DIR = MOD_DIR .. "_runtime/"
 local MAP_REQ_PATH = RUNTIME_DIR .. "map_req.txt"
 local MAP_RAW_PATH = RUNTIME_DIR .. "map_raw.txt"
 local MAP_READY_PATH = RUNTIME_DIR .. "map_ready.txt"
 local SNAP_PATH = RUNTIME_DIR .. "snapshot.txt"
-local ORDERS_PATH = RUNTIME_DIR .. "orders.txt"
+local ORDERS_PATH_0 = RUNTIME_DIR .. "orders_0.txt"
+local ORDERS_PATH_1 = RUNTIME_DIR .. "orders_1.txt"
 local DIRECTOR_CFG_PATH = RUNTIME_DIR .. "director_cfg.txt"
 local STATS_PATH = RUNTIME_DIR .. "stats.json"
 
 local Core = require("sg2_core")
+local BotSkins = require("bot_skins")
+local BotPlaybook = require("bot_playbook")
+local BotRenamer = require("bot_renamer")
+local BotChatter = require("bot_chatter")
+
+math.randomseed(os.time())
 
 local function Log(msg)
     print("[" .. MOD_NAME .. "] " .. tostring(msg) .. "\n")
 end
 
 local EngineCtx = Core.CreateEngineContext(Log)
+BotSkins.Init({ Log = Log, Core = Core })
+BotPlaybook.Init({ Core = Core, Log = Log, MapsDir = MAPS_DIR })
+BotRenamer.Init({ Core = Core, EngineCtx = EngineCtx, Log = Log })
+BotChatter.Init({ Core = Core, EngineCtx = EngineCtx, Renamer = BotRenamer, Log = Log })
 
 --------------------------------------------------------------------------------
 -- 1. Zero-Closure Reflection, Enum & TMap Helpers
@@ -220,12 +231,56 @@ local function FormatVec3(v)
     return tostring(v)
 end
 
+local function _readVec3(v)
+    return v.X, v.Y, v.Z
+end
+
+local function _readVitalsFast(hSet, readArmor, readBonus)
+    local h = hSet.Health
+    local cur = h and h.CurrentValue or nil
+    if type(cur) ~= "number" then return nil, 0.0, 0.0 end
+    local armor = 0.0
+    if readArmor then
+        local ap = hSet.Armor
+        local a = ap and ap.CurrentValue or nil
+        if type(a) == "number" and a > 0 then armor = a end
+    end
+    local bonusHp = 0.0
+    if readBonus then
+        local bp = hSet.BonusHealth
+        local b = bp and bp.CurrentValue or nil
+        if type(b) == "number" and b > 0 then bonusHp = b end
+    end
+    return cur, armor, bonusHp
+end
+
+local function _readPawnKinematics(pawn, readVel, readFwd)
+    local px, py, pz = 0.0, 0.0, 0.0
+    local vx, vy, vz = 0.0, 0.0, 0.0
+    local lx, ly, lz = 1.0, 0.0, 0.0
+    local loc = pawn:K2_GetActorLocation()
+    if loc ~= nil and type(loc.X) == "number" then
+        px, py, pz = loc.X, loc.Y, loc.Z
+    end
+    if readVel then
+        local vel = pawn:GetVelocity()
+        if vel ~= nil and type(vel.X) == "number" then
+            vx, vy, vz = vel.X, vel.Y, vel.Z
+        end
+    end
+    if readFwd then
+        local fwd = pawn:GetActorForwardVector()
+        if fwd ~= nil and type(fwd.X) == "number" then
+            lx, ly, lz = fwd.X, fwd.Y, fwd.Z
+        end
+    end
+    return px, py, pz, vx, vy, vz, lx, ly, lz
+end
+
 local function ReadVec3XYZ(v, dx, dy, dz)
     if v == nil then return dx or 0.0, dy or 0.0, dz or 0.0 end
-    local x = SafeGetField(v, "X")
-    local y = SafeGetField(v, "Y")
-    local z = SafeGetField(v, "Z")
-    if type(x) == "number" and type(y) == "number" and type(z) == "number" then
+    local ok, x, y, z = pcall(_readVec3, v)
+    if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
         return x, y, z
     end
     return dx or 0.0, dy or 0.0, dz or 0.0
@@ -257,18 +312,37 @@ local function SanitizeMapKey(rawPath, displayFallback)
     return key
 end
 
-local function SplitPipeFast(line)
-    local out = {}
+-- Reusable module-level scratch tables (zero hot-path allocations)
+local _ZERO_VEC = { X = 0.0, Y = 0.0, Z = 0.0 }
+local _reuseVecA = { X = 0.0, Y = 0.0, Z = 0.0 }
+local _reuseVecB = { X = 0.0, Y = 0.0, Z = 0.0 }
+local _reuseRot = { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 }
+local _reuseActorEntries = {}
+local _reuseSplit = {}
+local _reuseHit = {}
+local _reuseOutLines = {}
+local _reuseTeamSet = {}
+local _reuseHumanActors = {}
+local _reuseTickPlayers = {}
+
+local function SplitPipeFast(line, outTbl)
+    local out = outTbl or {}
+    local n = 0
     local start = 1
     local len = #line
     while true do
         local pos = line:find("|", start, true)
         if not pos then
-            out[#out + 1] = line:sub(start, len)
+            n = n + 1
+            out[n] = line:sub(start, len)
             break
         end
-        out[#out + 1] = line:sub(start, pos - 1)
+        n = n + 1
+        out[n] = line:sub(start, pos - 1)
         start = pos + 1
+    end
+    for i = n + 1, #out do
+        out[i] = nil
     end
     return out
 end
@@ -282,24 +356,30 @@ local function NormalizeBrainMode(raw)
 end
 
 local SKILL_PRESETS = {
+    -- Fun-First Presets: preserve smart portal awareness, spacing & team tactics across ALL presets;
+    -- scale challenge via human-like reaction time, aim inertia & burst control (never aimbot snapping).
     casual = {
-        min_diff = 0.55, max_diff = 0.70, rot_rate = 480.0, flat_boost = 0.0,
-        human_focus = 0.25, portal_cd = 6.5, escape_hp = 0.30, portal_aggr = 0.45, focus_hunt = false,
+        min_diff = 0.60, max_diff = 0.74, rot_rate = 520.0, flat_boost = 0.0,
+        human_focus = 0.45, portal_cd = 5.2, escape_hp = 0.34, portal_aggr = 0.58, focus_hunt = true,
+        aim_reaction_ms = 260.0, aim_smoothing = 0.82, burst_control = 0.55, strafe_intensity = 0.65,
         preferred_diff_tier = "medium",
     },
     competitive = {
-        min_diff = 0.88, max_diff = 0.96, rot_rate = 680.0, flat_boost = 0.5,
-        human_focus = 0.85, portal_cd = 3.8, escape_hp = 0.38, portal_aggr = 0.72, focus_hunt = true,
+        min_diff = 0.88, max_diff = 0.96, rot_rate = 700.0, flat_boost = 0.5,
+        human_focus = 0.85, portal_cd = 3.8, escape_hp = 0.38, portal_aggr = 0.75, focus_hunt = true,
+        aim_reaction_ms = 185.0, aim_smoothing = 0.72, burst_control = 0.72, strafe_intensity = 0.78,
         preferred_diff_tier = "hard",
     },
     sweaty = {
         min_diff = 0.96, max_diff = 1.00, rot_rate = 860.0, flat_boost = 1.0,
         human_focus = 1.25, portal_cd = 3.0, escape_hp = 0.42, portal_aggr = 0.88, focus_hunt = true,
+        aim_reaction_ms = 140.0, aim_smoothing = 0.65, burst_control = 0.80, strafe_intensity = 0.88,
         preferred_diff_tier = "top",
     },
     pro = {
         min_diff = 1.00, max_diff = 1.00, rot_rate = 1100.0, flat_boost = 1.0,
-        human_focus = 1.85, portal_cd = 2.2, escape_hp = 0.45, portal_aggr = 0.98, focus_hunt = true,
+        human_focus = 1.75, portal_cd = 2.2, escape_hp = 0.45, portal_aggr = 0.96, focus_hunt = true,
+        aim_reaction_ms = 105.0, aim_smoothing = 0.56, burst_control = 0.88, strafe_intensity = 0.95,
         preferred_diff_tier = "top",
     },
 }
@@ -315,108 +395,231 @@ local function NormalizeSkillPreset(raw)
 end
 
 --------------------------------------------------------------------------------
--- 2. Default Configuration
+-- 2. Default Configuration (v2.0 Schema: ai, playbook, skins, telemetry)
 --------------------------------------------------------------------------------
 
 local DEFAULT_CONFIG = {
     enabled = true,
     host_only = true,
-    brain_mode = "hybrid", -- "hybrid" (recommended: native C++ shooting/portals + C++ Pro Director) | "custom_cpp" | "vanilla_unlocked"
-    skill_preset = "sweaty", -- "casual" | "competitive" | "sweaty" | "pro"
-    debug_logging = false,
-    poll_interval_ms = 125,
-    blackboard_enforce_interval_ms = 1000,
-    inspect_sample_count = 5,
-    portal_graph_enabled = true,
-    portal_flank_cooldown_s = 2.8,
-    portal_peek_enabled = true,
-    ai_lod_enabled = true,
-    debug_tactics_log = false,
-    custom_cpp = {
-        suppress_stock_perception = true,
-        auto_fallback_to_hybrid = true,
-        aim_reaction_ms = 140.0,
-        aim_smoothing = 0.65,
-        burst_control = 0.75,
-        portal_aggression = 0.85,
-        strafe_intensity = 0.85,
-        los_budget_per_tick = 6,
-        unstuck_timeout_s = 1.5,
-        hot_move_cadence_ms = 200,
-        warm_move_cadence_ms = 400,
-        cold_move_cadence_ms = 750,
-        warm_aim_cadence_ms = 250,
-        cold_aim_cadence_ms = 500,
-    },
-    director = {
-        enabled = true,
-        snapshot_interval_ms = 125,
+    ai = {
+        brain_mode = "hybrid",
+        skill_preset = "sweaty",
+        poll_interval_ms = 125,
+        hybrid_tick_ms = 200,
+        blackboard_enforce_interval_ms = 1000,
+        portal_graph_enabled = true,
+        portal_peek_enabled = true,
         portal_escape_enabled = true,
         portal_shortcut_enabled = true,
+        portal_counterplay_enabled = true,
+        ai_lod_enabled = true,
+        portal_flank_cooldown_s = 3.0,
         wall_team_cooldown_s = 2.5,
         escape_hp_fraction = 0.42,
-        human_focus_weight = 0.90,
-        hot_radius = 2800.0,
-        warm_radius = 5600.0,
+        human_focus_weight = 1.25,
+        hot_radius = 3200.0,
+        warm_radius = 6000.0,
         max_hot_bots = 8,
+        snapshot_interval_ms = 125,
         apply_to_blackboard = true,
         hybrid_focus_hunt = true,
         hybrid_evade_retreat = true,
-        direct_portal_ability_trigger = false,
+        portal_latch_lock_s = 2.5,
+        custom_cpp = {
+            suppress_stock_perception = true,
+            auto_fallback_to_hybrid = true,
+            aim_reaction_ms = 140.0,
+            aim_smoothing = 0.65,
+            burst_control = 0.75,
+            portal_aggression = 0.85,
+            strafe_intensity = 0.85,
+            los_budget_per_tick = 6,
+            unstuck_timeout_s = 1.5,
+            hot_move_cadence_ms = 200,
+            warm_move_cadence_ms = 400,
+            cold_move_cadence_ms = 750,
+            warm_aim_cadence_ms = 250,
+            cold_aim_cadence_ms = 500,
+        },
+        controller_tuning = {
+            enabled = true,
+            rotation_rate_multiplier = 2.5,
+            min_regular_rotation_rate = 840.0,
+            max_regular_rotation_rate = 1350.0,
+            override_smooth_control_rotation = false,
+            smooth_control_rotation = true,
+            preserve_stock_target_margin = true,
+            min_target_margin = 12.0,
+            memory_remember_lost_actors_s = 12.0,
+        },
+        portal_options = {
+            enabled = true,
+            unlock_cdo_default = true,
+            allow_portal_actions = true,
+            allow_combat_portal_actions = true,
+            min_round_duration = 0.0,
+            min_pawn_lifetime = 0.0,
+            skip_map_min_round_duration_timeout = true,
+        },
+        adaptive_difficulty = {
+            enabled = true,
+            mode = "push_to_max",
+            disable_strategy = false,
+            min_difficulty = 0.96,
+            max_difficulty = 1.0,
+            disable_match_score_throttling = true,
+            disable_flat_throttling = false,
+            downward_kd_step_multiplier = 0.0,
+        },
+        bot_coaching_ftue = {
+            enabled = true,
+            disable_ftue = true,
+            allow_power_weapons = true,
+            disable_hill_evasion_invalidation = true,
+        },
+        blackboard_unlock = {
+            enabled = true,
+            allow_portal_actions = true,
+            allow_combat_portal_actions = true,
+            allow_tactical_decisions = true,
+            combat_movement_strategy = "Strafe",
+            only_replace_stationary = true,
+        },
+        htn_performance_options = {
+            enabled = true,
+            min_max_during_period = 24,
+            period_duration_multiplier = 0.25,
+        },
     },
-    chat_commands = {
+    playbook = {
         enabled = true,
+        learn_from_humans = true,
+        blend_weight = 0.45,
+        kill_window_s = 8.0,
+        decay_factor = 0.94,
+        max_pairs_per_map = 48,
+        max_hotspots_per_map = 32,
+    },
+    skins = {
+        enabled = true,
+        character_skins = true,
+        weapon_skins = true,
+        portal_skins = true,
+        persist_per_match = true,
+    },
+    renamer = {
+        enabled = true,
+        random_order = true,
+        avoid_human_names = true,
+        prefix = "",
+        suffix = "",
+    },
+    chatter = {
+        enabled = true,
+        global_cooldown_seconds = 22,
+        per_bot_cooldown_seconds = 45,
+        recent_phrase_history_size = 12,
+        typing_ms_per_char = 35,
+        pre_match_enabled = true,
+        pre_match_min_bots = 1,
+        pre_match_max_bots = 3,
+        pre_match_delay_min_ms = 1500,
+        pre_match_delay_max_ms = 5500,
+        death_chat_enabled = true,
+        death_chat_chance_human = 0.16,
+        death_chat_chance_bot = 0.04,
+        death_delay_min_ms = 1400,
+        death_delay_max_ms = 3200,
+        kill_chat_enabled = true,
+        kill_chat_chance_human = 0.10,
+        kill_chat_chance_bot = 0.02,
+        kill_delay_min_ms = 1600,
+        kill_delay_max_ms = 3400,
+        tactical_chat_enabled = true,
+        weapon_chat_chance = 0.24,
+        tactical_chat_chance = 0.08,
+        revenge_chat_enabled = true,
+        revenge_chat_chance = 0.40,
+        streak_chat_enabled = true,
+        streak_threshold = 3,
+        streak_chat_chance = 0.35,
+        reply_to_player_enabled = true,
+        reply_to_player_chance = 0.65,
+        reply_cooldown_seconds = 12,
+        match_end_enabled = true,
+        match_end_min_bots = 1,
+        match_end_max_bots = 3,
+        match_end_delay_min_ms = 1200,
+        match_end_delay_max_ms = 4500,
+    },
+    telemetry = {
+        debug_logging = false,
+        debug_tactics_log = false,
         chat_feedback = true,
-        chat_channel = "UI.Chat.Text.Channel.Lobby",
-    },
-    portal_options = {
-        enabled = true,
-        unlock_cdo_default = true,
-        allow_portal_actions = true,
-        allow_combat_portal_actions = true,
-        min_round_duration = 0.0,
-        min_pawn_lifetime = 0.0,
-        skip_map_min_round_duration_timeout = true,
-    },
-    bot_coaching_ftue = {
-        enabled = true,
-        disable_ftue = true,
-        allow_power_weapons = true,
-        disable_hill_evasion_invalidation = true,
-    },
-    adaptive_difficulty = {
-        enabled = true,
-        mode = "disable_throttling",
-        disable_strategy = true,
-        min_difficulty = 0.96,
-        max_difficulty = 1.0,
-        disable_match_score_throttling = true,
-        disable_flat_throttling = true,
-        downward_kd_step_multiplier = 0.0,
-    },
-    htn_performance_options = {
-        enabled = true,
-        min_max_during_period = 24,
-        period_duration_multiplier = 0.25,
-    },
-    controller_tuning = {
-        enabled = true,
-        rotation_rate_multiplier = 2.0,
-        min_regular_rotation_rate = 920.0,
-        max_regular_rotation_rate = 1350.0,
-        override_smooth_control_rotation = false,
-        smooth_control_rotation = true,
-        min_target_margin = 12.0,
-    },
-    blackboard_unlock = {
-        enabled = true,
-        allow_portal_actions = true,
-        allow_combat_portal_actions = true,
-        allow_tactical_decisions = true,
-        combat_movement_strategy = "Strafe",
-        only_replace_stationary = true,
+        inspect_sample_count = 5,
+        event_ring_size = 32,
+        track_events = true,
     },
 }
+
+-- Projects v2.0 nested schema (`ai.*`, `telemetry.*`) onto legacy flat aliases
+-- so every internal subsystem reads clean values with zero duplicate lookups.
+local function HydrateConfigAliases(cfg)
+    local ai = cfg.ai or DEFAULT_CONFIG.ai
+    local tel = cfg.telemetry or DEFAULT_CONFIG.telemetry
+    cfg.ai = ai
+    cfg.telemetry = tel
+    cfg.playbook = cfg.playbook or DEFAULT_CONFIG.playbook
+    cfg.skins = cfg.skins or DEFAULT_CONFIG.skins
+    cfg.renamer = cfg.renamer or DEFAULT_CONFIG.renamer
+    cfg.chatter = cfg.chatter or DEFAULT_CONFIG.chatter
+
+    -- Map nested v2.0 fields -> canonical runtime keys (respecting legacy overrides if present)
+    cfg.brain_mode = ai.brain_mode or cfg.brain_mode or "hybrid"
+    cfg.skill_preset = ai.skill_preset or cfg.skill_preset or "sweaty"
+    cfg.poll_interval_ms = ai.poll_interval_ms or cfg.poll_interval_ms or 125
+    cfg.hybrid_tick_ms = ai.hybrid_tick_ms or cfg.hybrid_tick_ms or 200
+    cfg.blackboard_enforce_interval_ms = ai.blackboard_enforce_interval_ms or cfg.blackboard_enforce_interval_ms or 1000
+    cfg.portal_graph_enabled = (ai.portal_graph_enabled ~= false)
+    cfg.portal_peek_enabled = (ai.portal_peek_enabled ~= false)
+    cfg.portal_flank_cooldown_s = ai.portal_flank_cooldown_s or 3.0
+    cfg.ai_lod_enabled = (ai.ai_lod_enabled ~= false)
+
+    cfg.custom_cpp = ai.custom_cpp or cfg.custom_cpp or DEFAULT_CONFIG.ai.custom_cpp
+    cfg.controller_tuning = ai.controller_tuning or cfg.controller_tuning or DEFAULT_CONFIG.ai.controller_tuning
+    cfg.portal_options = ai.portal_options or cfg.portal_options or DEFAULT_CONFIG.ai.portal_options
+    cfg.adaptive_difficulty = ai.adaptive_difficulty or cfg.adaptive_difficulty or DEFAULT_CONFIG.ai.adaptive_difficulty
+    cfg.bot_coaching_ftue = ai.bot_coaching_ftue or cfg.bot_coaching_ftue or DEFAULT_CONFIG.ai.bot_coaching_ftue
+    cfg.blackboard_unlock = ai.blackboard_unlock or cfg.blackboard_unlock or DEFAULT_CONFIG.ai.blackboard_unlock
+    cfg.htn_performance_options = ai.htn_performance_options or cfg.htn_performance_options or DEFAULT_CONFIG.ai.htn_performance_options
+
+    cfg.director = {
+        enabled = true,
+        snapshot_interval_ms = ai.snapshot_interval_ms or 125,
+        portal_escape_enabled = (ai.portal_escape_enabled ~= false),
+        portal_shortcut_enabled = (ai.portal_shortcut_enabled ~= false),
+        portal_counterplay_enabled = (ai.portal_counterplay_enabled ~= false),
+        wall_team_cooldown_s = ai.wall_team_cooldown_s or 2.5,
+        escape_hp_fraction = ai.escape_hp_fraction or 0.42,
+        human_focus_weight = ai.human_focus_weight or 1.25,
+        hot_radius = ai.hot_radius or 3200.0,
+        warm_radius = ai.warm_radius or 6000.0,
+        max_hot_bots = ai.max_hot_bots or 8,
+        apply_to_blackboard = (ai.apply_to_blackboard ~= false),
+        hybrid_focus_hunt = (ai.hybrid_focus_hunt ~= false),
+        hybrid_evade_retreat = (ai.hybrid_evade_retreat ~= false),
+        portal_latch_lock_s = ai.portal_latch_lock_s or 2.5,
+    }
+
+    cfg.debug_logging = (tel.debug_logging == true)
+    cfg.debug_tactics_log = (tel.debug_tactics_log == true)
+    cfg.inspect_sample_count = tel.inspect_sample_count or 5
+    cfg.chat_commands = {
+        enabled = true,
+        chat_feedback = (tel.chat_feedback ~= false),
+    }
+    return cfg
+end
 
 --------------------------------------------------------------------------------
 -- 3. Runtime State & Telemetry
@@ -444,18 +647,26 @@ local State = {
     ability_check_started_at = 0.0,
     first_live_bot_pawn_at = 0.0,
     objectives_scanned_for_gs = "",
+    item_pads_scanned_for_gs = "",
     is_slayer_mode = false,
     logged_bot_ctrl_cls = false,
     logged_fire_diag = false,
     wall_resolve_retry_done = false,
 
-    -- Static caches
+    -- Static caches (O(1) StaticFindSafe — ZERO combat FindAllOf)
     sub_lib = nil,
     ai_sub_class = nil,
     htn_budget_sub_class = nil,
     portal_opts_cdo = nil,
     ai_subsystem = nil,
     ai_sub_scanned_for_gs = "",
+    cls_quickbar = nil,
+    tried_cls_quickbar = false,
+    asc_bp_lib = nil,
+    active_loop_handle = nil,
+    active_loop_ms = 0,
+    active_loop_gen = 0,
+    skins_warmup_started = false,
 
     -- Saved baselines for clean restore
     orig_portal_opts = {},
@@ -470,14 +681,74 @@ local State = {
     bb_schemas = {},
 
     -- O(1) tracked bots & actors in current match (zero IsA/FindAllOf in hot paths)
-    ps_cache = {},            -- psAddr -> { is_bot, ctrl, ctrl_addr, name }
+    ps_cache = {},            -- psAddr -> { is_bot, ctrl, ctrl_addr, name, quickbar, health_set, ... }
     patched_controllers = {}, -- ctrlAddr -> bot record
     patched_controller_count = 0,
-    actors_by_key = {},       -- actorKey -> { pawn, ctrl, ps, is_bot }
+    actors_by_key = {},       -- actorKey -> { pawn, ctrl, ps, is_bot, x, y, z, info }
+    ps_by_pawn_addr = {},     -- pawnAddr -> psInfo (O(1) killer attribution)
     bb_writes_count = 0,
 
     chat_bus = nil,
     chat_bus_cb = nil,
+}
+
+local EnsureTickLoop = nil
+
+-- Internal Tactical & Weapon Event Bus (Prep for Part 2 BotChatter Merge)
+local EventBus = {
+    ring = {},
+    counts = {},
+    subscribers = {},
+    total = 0,
+}
+
+local function EmitTacticalEvent(eventType, data)
+    local tel = Config.telemetry
+    if type(tel) == "table" and tel.track_events == false then return end
+    local maxRing = math.max(8, math.floor(tonumber(tel and tel.event_ring_size) or 32))
+    EventBus.total = EventBus.total + 1
+    EventBus.counts[eventType] = (EventBus.counts[eventType] or 0) + 1
+    local ev = {
+        id = EventBus.total,
+        type = eventType,
+        t = tonumber(string.format("%.2f", os.clock() - (State.match_start_clock or 0.0))) or 0.0,
+        actor = data and data.actor or "",
+        actor_is_bot = data and data.actor_is_bot == true or false,
+        victim = data and data.victim or nil,
+        weapon = data and data.weapon or nil,
+        extra = data and data.extra or nil,
+    }
+    EventBus.ring[#EventBus.ring + 1] = ev
+    if #EventBus.ring > maxRing then
+        table.remove(EventBus.ring, 1)
+    end
+    Core.RecordEvent(MOD_NAME, eventType, ev)
+    for i = 1, #EventBus.subscribers do
+        local cb = EventBus.subscribers[i]
+        if type(cb) == "function" then
+            pcall(cb, ev)
+        end
+    end
+end
+
+-- Public internal hook for future Part 2 BotChatter integration
+BetterBotsEvents = {
+    Subscribe = function(fn)
+        if type(fn) ~= "function" then return false end
+        EventBus.subscribers[#EventBus.subscribers + 1] = fn
+        return true
+    end,
+    Unsubscribe = function(fn)
+        for i = #EventBus.subscribers, 1, -1 do
+            if EventBus.subscribers[i] == fn then
+                table.remove(EventBus.subscribers, i)
+                return true
+            end
+        end
+        return false
+    end,
+    GetRecent = function() return EventBus.ring end,
+    GetCounts = function() return EventBus.counts end,
 }
 
 local Director = {
@@ -489,7 +760,10 @@ local Director = {
     fn_notify_snapshot = nil,
     fn_notify_map = nil,
     fn_notify_config = nil,
+    fn_notify_playbook = nil,
+    fn_request_stats = nil,
     fn_has_orders = nil,
+    fn_get_orders_slot = nil,
     fn_has_stats = nil,
     fn_has_map_ready = nil,
 
@@ -502,7 +776,11 @@ local Director = {
     map_obj_count = 0,
     map_escape_count = 0,
     walls_by_id = {},
+    wall_id_by_addr = {},
     live_objectives = {},
+    live_item_pads = {},
+    live_item_pads_next_poll = 0.0,
+    live_portal_count = 0,
 
     snap_seq = 0,
     last_snap_clock = 0.0,
@@ -516,9 +794,11 @@ local Director = {
     applied_peeks = 0,
     applied_escapes = 0,
     applied_shortcuts = 0,
+    applied_portal_closes = 0,
 
-    -- Budgeted LOS feedback queue fed into next snapshot
+    -- Budgeted LOS feedback & recent death queues fed into next snapshot
     pending_los = {},
+    pending_deaths = {},
 }
 
 local Bench = {
@@ -578,9 +858,8 @@ end
 local function NotifyChat(msg)
     Log(msg)
     local cc = Config.chat_commands
-    if type(cc) == "table" and cc.chat_feedback ~= false then
-        EngineCtx:BroadcastLobbyChat(nil, "[BetterBots] " .. tostring(msg), cc.chat_channel or "UI.Chat.Text.Channel.Lobby")
-    end
+    if type(cc) == "table" and cc.chat_feedback == false then return end
+    Core.ChatLocal(MOD_NAME, tostring(msg), { always_show = true })
 end
 
 local function GetDesiredBrainMode()
@@ -603,6 +882,7 @@ local function SyncDirectorConfigToCpp()
     if not Director.started then return false end
     local d = Config.director or {}
     local cc = Config.custom_cpp or {}
+    local pb = Config.playbook or {}
     local preset = GetActiveSkillPreset()
     local lines = {
         "brain_mode=" .. tostring(State.effective_brain_mode or "hybrid"),
@@ -610,19 +890,22 @@ local function SyncDirectorConfigToCpp()
         "portal_peek_enabled=" .. ((Config.portal_peek_enabled ~= false) and "1" or "0"),
         "portal_escape_enabled=" .. ((d.portal_escape_enabled ~= false) and "1" or "0"),
         "portal_shortcut_enabled=" .. ((d.portal_shortcut_enabled ~= false) and "1" or "0"),
+        "portal_counterplay_enabled=" .. ((d.portal_counterplay_enabled ~= false) and "1" or "0"),
         "ai_lod_enabled=" .. ((Config.ai_lod_enabled ~= false) and "1" or "0"),
-        string.format("portal_flank_cooldown_s=%.2f", preset.portal_cd or tonumber(Config.portal_flank_cooldown_s) or 2.8),
+        "playbook_enabled=" .. ((pb.enabled ~= false) and "1" or "0"),
+        string.format("playbook_blend_weight=%.3f", tonumber(pb.blend_weight) or 0.45),
+        string.format("portal_flank_cooldown_s=%.2f", preset.portal_cd or tonumber(Config.portal_flank_cooldown_s) or 3.0),
         string.format("wall_team_cooldown_s=%.2f", tonumber(d.wall_team_cooldown_s) or 2.5),
         string.format("escape_hp_fraction=%.3f", preset.escape_hp or tonumber(d.escape_hp_fraction) or 0.42),
-        string.format("human_focus_weight=%.3f", preset.human_focus or tonumber(d.human_focus_weight) or 0.90),
-        string.format("hot_radius=%.1f", tonumber(d.hot_radius) or 2800.0),
-        string.format("warm_radius=%.1f", tonumber(d.warm_radius) or 5600.0),
+        string.format("human_focus_weight=%.3f", preset.human_focus or tonumber(d.human_focus_weight) or 1.25),
+        string.format("hot_radius=%.1f", tonumber(d.hot_radius) or 3200.0),
+        string.format("warm_radius=%.1f", tonumber(d.warm_radius) or 6000.0),
         string.format("max_hot_bots=%d", math.floor(tonumber(d.max_hot_bots) or 8)),
-        string.format("aim_reaction_ms=%.1f", tonumber(cc.aim_reaction_ms) or 140.0),
-        string.format("aim_smoothing=%.3f", tonumber(cc.aim_smoothing) or 0.65),
-        string.format("burst_control=%.3f", tonumber(cc.burst_control) or 0.75),
+        string.format("aim_reaction_ms=%.1f", preset.aim_reaction_ms or tonumber(cc.aim_reaction_ms) or 140.0),
+        string.format("aim_smoothing=%.3f", preset.aim_smoothing or tonumber(cc.aim_smoothing) or 0.65),
+        string.format("burst_control=%.3f", preset.burst_control or tonumber(cc.burst_control) or 0.75),
         string.format("portal_aggression=%.3f", preset.portal_aggr or tonumber(cc.portal_aggression) or 0.85),
-        string.format("strafe_intensity=%.3f", tonumber(cc.strafe_intensity) or 0.85),
+        string.format("strafe_intensity=%.3f", preset.strafe_intensity or tonumber(cc.strafe_intensity) or 0.85),
         string.format("los_budget_per_tick=%d", math.floor(tonumber(cc.los_budget_per_tick) or 6)),
         string.format("unstuck_timeout_s=%.2f", tonumber(cc.unstuck_timeout_s) or 1.5),
         string.format("hot_move_cadence_ms=%d", math.floor(tonumber(cc.hot_move_cadence_ms) or 200)),
@@ -644,7 +927,8 @@ local function StartNativeDirector()
     end
 
     pcall(os.remove, MAP_READY_PATH)
-    pcall(os.remove, ORDERS_PATH)
+    pcall(os.remove, ORDERS_PATH_0)
+    pcall(os.remove, ORDERS_PATH_1)
 
     local function bindExport(name)
         local ok, fn, err = pcall(package.loadlib, Director.dll_path, name)
@@ -658,7 +942,10 @@ local function StartNativeDirector()
     Director.fn_notify_snapshot = bindExport("bb_notify_snapshot")
     Director.fn_notify_map      = bindExport("bb_notify_map")
     Director.fn_notify_config   = bindExport("bb_notify_config")
+    Director.fn_notify_playbook = bindExport("bb_notify_playbook")
+    Director.fn_request_stats   = bindExport("bb_request_stats")
     Director.fn_has_orders      = bindExport("bb_has_orders")
+    Director.fn_get_orders_slot = bindExport("bb_get_orders_slot")
     Director.fn_has_stats       = bindExport("bb_has_stats")
     Director.fn_has_map_ready   = bindExport("bb_has_map_ready")
     local fnT                   = bindExport("bb_ram_test_true")
@@ -684,7 +971,7 @@ local function StartNativeDirector()
     end
 
     Director.started = true
-    Log("Started native multithreaded C++ AI Director (betterbots_director.dll, ramIPC="
+    Log("Started native multithreaded C++ AI Director v2.0 (betterbots_director.dll, ramIPC="
         .. tostring(Director.ram_ipc) .. ", mode=" .. tostring(State.effective_brain_mode) .. ").")
     Core.DelayGameThread(150, SyncDirectorConfigToCpp)
     return true
@@ -795,12 +1082,16 @@ local function EnsureBotAbilityCache(rec, pawnAddr)
         asc_addr = ascAddr,
         pawn_addr = pawnAddr,
         fire = nil,
+        fire_specs = {},
         reload = nil,
+        reload_specs = {},
         left_portal = nil,
         right_portal = nil,
+        close_portal = nil,
         melee = nil,
         jump = nil,
         slide = nil,
+        interact = nil,
         total_specs = 0,
     }
 
@@ -819,6 +1110,8 @@ local function EnsureBotAbilityCache(rec, pawnAddr)
                     local abFull = Core.GetObjFullName(ab):lower()
                     local handle = SafeGetField(spec, "Handle")
                     local inputId = SafeGetField(spec, "InputID")
+                    local srcObj = SafeGetField(spec, "SourceObject")
+                    local srcAddr = Core.IsValidObj(srcObj) and Core.GetAddressKey(srcObj) or ""
                     local tagName = ExtractFirstTagName(SafeGetField(spec, "DynamicAbilityTags"))
                         or ExtractFirstTagName(Core.SafeGet(ab, "AbilityTags"))
                     local tagLow = tostring(tagName or ""):lower()
@@ -828,18 +1121,27 @@ local function EnsureBotAbilityCache(rec, pawnAddr)
                         ability_class = abCls,
                         tag_name = tagName,
                         input_id = type(inputId) == "number" and inputId or -1,
+                        source_addr = srcAddr,
                         spec = spec,
                     }
 
                     -- Zero Core.IsA(string) scans: O(1) class FName + FullName + GameplayTag matching
-                    if not cache.fire and (abClsLow:find("weaponfire", 1, true)
-                        or abFull:find("weaponfire", 1, true) or tagLow:find("weapon.fire", 1, true))
+                    -- Store ALL weapon fire & reload specs (primary + secondary each grant their own spec!)
+                    if abClsLow:find("weaponfire", 1, true)
+                        or abFull:find("weaponfire", 1, true)
+                        or tagLow:find("weaponfire", 1, true)
+                        or tagLow:find("weapon.fire", 1, true)
                     then
-                        cache.fire = entry
-                    elseif not cache.reload and (abClsLow:find("reload", 1, true)
-                        or abFull:find("reload", 1, true) or tagLow:find("reload", 1, true))
+                        cache.fire_specs[#cache.fire_specs + 1] = entry
+                        if not cache.fire then cache.fire = entry end
+                    elseif abClsLow:find("reload", 1, true)
+                        or abFull:find("reload", 1, true)
+                        or tagLow:find("reload", 1, true)
                     then
-                        cache.reload = entry
+                        cache.reload_specs[#cache.reload_specs + 1] = entry
+                        if not cache.reload then cache.reload = entry end
+                    elseif abClsLow:find("closeportal", 1, true) or abFull:find("closeportal", 1, true) then
+                        if not cache.close_portal then cache.close_portal = entry end
                     elseif abClsLow:find("fireportal", 1, true) or abFull:find("fireportal", 1, true) then
                         if abFull:find("left", 1, true) or tagLow:find("left", 1, true) then
                             cache.left_portal = entry
@@ -862,6 +1164,11 @@ local function EnsureBotAbilityCache(rec, pawnAddr)
                         or abFull:find("slide", 1, true) or tagLow:find("slide", 1, true))
                     then
                         cache.slide = entry
+                    elseif not cache.interact and not abClsLow:find("interacted", 1, true)
+                        and (abClsLow:find("interact", 1, true)
+                        or abFull:find("ga_interact", 1, true) or tagLow:find("interact", 1, true))
+                    then
+                        cache.interact = entry
                     end
                 end
             end
@@ -877,7 +1184,15 @@ end
 
 local function ActivateBotAbility(asc, abEntry, diagLabel)
     if not Core.IsValidObj(asc) or not abEntry then return false end
-    -- 1) Primary BlueprintCallable UE5.5 method: TryActivateAbilityByClass
+    -- 1) Primary: TryActivateAbility(Handle) — targets the EXACT spec (fixes primary vs secondary weapon collision!)
+    if abEntry.handle ~= nil then
+        local ok, activated = Core.SafeCall(asc, "TryActivateAbility", abEntry.handle, true)
+        if ok and activated == true then
+            if Bench.ab_backend == "none" then Bench.ab_backend = "ByHandle" end
+            return true
+        end
+    end
+    -- 2) Secondary: TryActivateAbilityByClass
     if Core.IsValidObj(abEntry.ability_class) then
         local ok, activated = Core.SafeCall(asc, "TryActivateAbilityByClass", abEntry.ability_class, true)
         if ok and activated == true then
@@ -885,20 +1200,12 @@ local function ActivateBotAbility(asc, abEntry, diagLabel)
             return true
         end
     end
-    -- 2) Secondary: TryActivateAbilitiesByTag using exact discovered FGameplayTag
+    -- 3) Tertiary: TryActivateAbilitiesByTag using exact discovered FGameplayTag
     if type(abEntry.tag_name) == "string" and #abEntry.tag_name > 0 then
         local tc = { GameplayTags = { { TagName = CachedFName(abEntry.tag_name) } } }
         local ok, activated = Core.SafeCall(asc, "TryActivateAbilitiesByTag", tc, true)
         if ok and activated == true then
             if Bench.ab_backend == "none" then Bench.ab_backend = "ByTag" end
-            return true
-        end
-    end
-    -- 3) Tertiary: TryActivateAbility(Handle)
-    if abEntry.handle ~= nil then
-        local ok, activated = Core.SafeCall(asc, "TryActivateAbility", abEntry.handle, true)
-        if ok and activated == true then
-            if Bench.ab_backend == "none" then Bench.ab_backend = "ByHandle" end
             return true
         end
     end
@@ -922,6 +1229,42 @@ local function ActivateBotAbility(asc, abEntry, diagLabel)
             tostring(abEntry.tag_name), tostring(abEntry.input_id)))
     end
     return false
+end
+
+local function ActivateMultiSpecAbility(asc, specList, activeWeaponAddr, diagLabel)
+    if not Core.IsValidObj(asc) or not specList or #specList == 0 then return false, nil end
+    -- Prefer spec whose SourceObject matches the currently equipped QuickBar weapon
+    if activeWeaponAddr and #activeWeaponAddr > 0 then
+        for i = 1, #specList do
+            local e = specList[i]
+            if e and e.source_addr == activeWeaponAddr then
+                if ActivateBotAbility(asc, e, diagLabel) then return true, e end
+            end
+        end
+    end
+    -- Otherwise try each spec in order (equipped weapon succeeds while holstered returns false)
+    for i = 1, #specList do
+        local e = specList[i]
+        if e and (not activeWeaponAddr or e.source_addr ~= activeWeaponAddr) then
+            if ActivateBotAbility(asc, e, (i == #specList) and diagLabel or nil) then
+                return true, e
+            end
+        end
+    end
+    return false, nil
+end
+
+local function CancelActiveBotFire(botRec, asc)
+    if not botRec or not botRec.active_fire_spec then return end
+    local spec = botRec.active_fire_spec
+    botRec.active_fire_spec = nil
+    if not Core.IsValidObj(asc) then return end
+    if spec.handle ~= nil then
+        Core.SafeCall(asc, "CancelAbilityHandle", spec.handle)
+    end
+    if type(spec.input_id) == "number" and spec.input_id >= 0 then
+        Core.SafeCall(asc, "AbilityLocalInputReleased", spec.input_id)
+    end
 end
 
 local function IsSlayerOrDeathmatchMode(modeName)
@@ -1010,6 +1353,7 @@ local function ApplyBrainModeTransition(newMode, reason, replyInChat)
 
     ResetBenchCounters()
     SyncDirectorConfigToCpp()
+    if EnsureTickLoop then EnsureTickLoop() end
 
     local msg = string.format("Brain mode switched: %s -> %s (%s)%s",
         tostring(prev), tostring(norm), tostring(reason),
@@ -1032,8 +1376,14 @@ local function ResetDirectorMatchState()
     Director.map_obj_count = 0
     Director.map_escape_count = 0
     Director.walls_by_id = {}
+    Director.wall_id_by_addr = {}
     Director.live_objectives = {}
+    Director.live_item_pads = {}
+    Director.live_item_pads_next_poll = 0.0
+    Director.live_portal_count = 0
+    Director.last_live_portals = nil
     Director.pending_los = {}
+    Director.pending_deaths = {}
     Director.last_orders_seq = 0
     Director.hot_bots = 0
     Director.warm_bots = 0
@@ -1068,6 +1418,37 @@ local function ScanLiveObjectivesOnce(gsAddr)
         end
     end
     DebugLog(string.format("Cached %d live combat objective actor(s) for match.", #Director.live_objectives))
+end
+
+local function ScanLiveItemPadsOnce(gsAddr)
+    if State.item_pads_scanned_for_gs == gsAddr then return end
+    State.item_pads_scanned_for_gs = gsAddr
+    Director.live_item_pads = {}
+
+    local seen = {}
+    local okAll, pads = pcall(FindAllOf, "GF1047ItemPad")
+    if okAll and type(pads) == "table" then
+        for i = 1, #pads do
+            local pad = pads[i]
+            if Core.IsValidObj(pad) and not Core.IsCDO(pad) then
+                local addr = Core.GetAddressKey(pad)
+                if not seen[addr] then
+                    seen[addr] = true
+                    local okLoc, loc = Core.SafeCall(pad, "K2_GetActorLocation")
+                    if okLoc and loc ~= nil then
+                        local px, py, pz = ReadVec3XYZ(loc, 0.0, 0.0, 0.0)
+                        local isPower = (Core.SafeGet(pad, "bUsePowerWeaponIndicator") == true)
+                        Director.live_item_pads[#Director.live_item_pads + 1] = {
+                            obj = pad,
+                            x = px, y = py, z = pz,
+                            is_power = isPower,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    DebugLog(string.format("Cached %d live ItemPad(s) for match (weapon pickups).", #Director.live_item_pads))
 end
 
 local function ScanCurrentMapPortalGraph(mapKey, rawMapPath)
@@ -1106,6 +1487,7 @@ local function ScanCurrentMapPortalGraph(mapKey, rawMapPath)
                                 obj = w, path = objPath,
                                 x = px, y = py, z = pz, nx = nx, ny = ny, nz = nz,
                             }
+                            Director.wall_id_by_addr[addr] = wid
                             lines[#lines + 1] = string.format(
                                 "W|%d|%s|%.1f|%.1f|%.1f|%.4f|%.4f|%.4f|%.1f|%.1f|%.1f|%d|%d|%d",
                                 wid, objPath, px, py, pz, nx, ny, nz, ex, ey, ez, ds, ln, validAI
@@ -1176,6 +1558,9 @@ local function ScanCurrentMapPortalGraph(mapKey, rawMapPath)
     end
 
     local scanMs = (os.clock() - t0) * 1000.0
+    if State.active_gs_addr ~= "" then
+        ScanLiveItemPadsOnce(State.active_gs_addr)
+    end
     Core.WriteFile(MAP_RAW_PATH, table.concat(lines, "\n") .. "\n")
     Core.WriteFile(MAP_REQ_PATH, "BUILD|" .. tostring(mapKey) .. "\n")
     if Director.fn_notify_map then pcall(Director.fn_notify_map) end
@@ -1220,6 +1605,7 @@ local function ResolveCachedWallObjectsOnce(tag)
     end
 
     local resolved = 0
+    Director.wall_id_by_addr = {}
     for wid, rec in pairs(Director.walls_by_id) do
         if rec then
             local wallObj = Core.IsValidObj(rec.obj) and rec.obj or nil
@@ -1239,6 +1625,7 @@ local function ResolveCachedWallObjectsOnce(tag)
             end
             if Core.IsValidObj(wallObj) then
                 rec.obj = wallObj
+                Director.wall_id_by_addr[Core.GetAddressKey(wallObj)] = wid
                 resolved = resolved + 1
             end
         end
@@ -1257,7 +1644,7 @@ local function HandleMapReadyFromCpp()
     if type(text) ~= "string" or #text == 0 then return end
 
     local firstLine = text:match("^([^\r\n]+)") or ""
-    local head = SplitPipeFast(Core.Trim(firstLine))
+    local head = SplitPipeFast(Core.Trim(firstLine), _reuseSplit)
     if head[1] == "MISS" then
         local missMap = head[2] or State.active_map_key
         if missMap == State.active_map_key and #missMap > 0 then
@@ -1277,7 +1664,7 @@ local function HandleMapReadyFromCpp()
 
     for line in text:gmatch("[^\r\n]+") do
         if line:sub(1, 2) == "W|" then
-            local p = SplitPipeFast(line)
+            local p = SplitPipeFast(line, _reuseSplit)
             if #p >= 9 then
                 local wid = tonumber(p[2])
                 local objPath = p[3]
@@ -1313,9 +1700,12 @@ local function HandleMapReadyFromCpp()
         Director.map_resolved_walls = resolved
     end
 
-    -- Ensure live objectives are cached once on cache-hit matches for objective modes
-    if source == "CACHE" and State.active_gs_addr ~= "" and not State.is_slayer_mode then
-        ScanLiveObjectivesOnce(State.active_gs_addr)
+    -- Ensure live objectives & item pads are cached once on cache-hit matches
+    if source == "CACHE" and State.active_gs_addr ~= "" then
+        if not State.is_slayer_mode then
+            ScanLiveObjectivesOnce(State.active_gs_addr)
+        end
+        ScanLiveItemPadsOnce(State.active_gs_addr)
     end
 
     Log(string.format("Map-Portal-Graph '%s' READY [%s]: %d walls (%d resolved in %.2fms | C++ %.2fms | %d live objs | slayer=%s).",
@@ -1477,11 +1867,12 @@ local function GetBotControllerFromPSFast(ps, isBotHint)
     return nil
 end
 
--- Per-match O(1) PlayerState cache: resolves bot status, AIController, HealthAttributeSet & TeamID ONCE per PS
+-- Per-match O(1) PlayerState cache: resolves CDO, bot status, AIController, HealthAttributeSet & TeamID ONCE per PS
 local function ResolvePlayerStateInfoO1(ps, nowClock)
     local psAddr = Core.GetAddressKey(ps)
     local info = State.ps_cache[psAddr]
     if info then
+        if info.is_cdo then return nil end
         if info.is_bot and not Core.IsValidObj(info.ctrl) then
             if (nowClock or 0.0) >= (info.next_ctrl_retry or 0.0) then
                 info.next_ctrl_retry = (nowClock or 0.0) + 0.5
@@ -1496,7 +1887,28 @@ local function ResolvePlayerStateInfoO1(ps, nowClock)
                 end
             end
         end
+        -- Lazily refresh default placeholder bot names once BotChatter renames them
+        if info.is_bot and (nowClock or 0.0) >= (info.next_name_refresh or 0.0) then
+            local curN = info.name or ""
+            if #curN == 0 or curN == "Player 0" or curN:sub(1, 4) == "Ace " then
+                info.next_name_refresh = (nowClock or 0.0) + 3.0
+                local fresh = Core.GetPlayerNameSafe(ps)
+                if fresh and #fresh > 0 and fresh ~= curN then
+                    info.name = fresh
+                    local rec = info.ctrl_addr and State.patched_controllers[info.ctrl_addr] or nil
+                    if rec then rec.name = fresh end
+                end
+            else
+                info.next_name_refresh = (nowClock or 0.0) + 60.0
+            end
+        end
         return info
+    end
+
+    -- Check Core.IsCDO ONLY once on ps_cache miss (avoids ~384 GetFullName calls/s!)
+    if Core.IsCDO(ps) then
+        State.ps_cache[psAddr] = { is_cdo = true }
+        return nil
     end
 
     local isBotFlag = IsTruthyFlag(Core.SafeGet(ps, "bIsABot"))
@@ -1508,7 +1920,9 @@ local function ResolvePlayerStateInfoO1(ps, nowClock)
         Log("Discovered bot AIController class: " .. GetShortClassName(ctrl))
     end
     info = {
+        ps = ps,
         ps_addr = psAddr,
+        is_cdo = false,
         is_bot = isBot,
         ctrl = ctrl,
         ctrl_addr = Core.IsValidObj(ctrl) and Core.GetAddressKey(ctrl) or nil,
@@ -1532,7 +1946,7 @@ local function GetOrBuildBlackboardSchema(bbComp)
     local cached = State.bb_schemas[assetAddr]
     if cached then return cached end
 
-    local schema = { asset_name = Core.GetObjFullName(asset), keys = {}, ordered = {}, combat_move_key = nil }
+    local schema = { asset_name = Core.GetObjFullName(asset), keys = {}, ordered = {}, combat_move_key = nil, interact_fnames = {} }
     local cur, depth, visited = asset, 0, {}
     while Core.IsValidObj(cur) and depth < 8 do
         depth = depth + 1
@@ -1561,8 +1975,29 @@ local function GetOrBuildBlackboardSchema(bbComp)
         local parent = Core.SafeGet(cur, "Parent")
         if Core.IsValidObj(parent) then cur = parent else break end
     end
+    for _, ik in ipairs({ "InteractionActor", "InteractionObject", "CurrentInteractionActor" }) do
+        if schema.keys[ik] == "Object" then
+            schema.interact_fnames[#schema.interact_fnames + 1] = CachedFName(ik)
+        end
+    end
     State.bb_schemas[assetAddr] = schema
     return schema
+end
+
+local function GetBotBlackboardAndSchema(botRec, ctrl)
+    if botRec and Core.IsValidObj(botRec.bb) and botRec.bb_schema ~= nil then
+        return botRec.bb, botRec.bb_schema
+    end
+    if not Core.IsValidObj(ctrl) then return nil, nil end
+    local bb = Core.SafeGet(ctrl, "Blackboard")
+    if not Core.IsValidObj(bb) then return nil, nil end
+    local schema = GetOrBuildBlackboardSchema(bb)
+    if not schema then return nil, nil end
+    if botRec then
+        botRec.bb = bb
+        botRec.bb_schema = schema
+    end
+    return bb, schema
 end
 
 local function ReadBlackboardKeyFormatted(bbComp, keyName, keyType)
@@ -1803,8 +2238,8 @@ end
 
 -- Unlocks 1047's ActiveDifficultyScaling (zeroes RandomisationRange; NEVER writes unverified Difficulty tags
 -- that could fall back to 0.0 scalar in ActiveDifficultyScaling.Scalars!)
-local function UnlockDifficultyScaling(world, botSpawningList)
-    local aiSub = ResolveAISubsystem(world, true)
+local function UnlockDifficultyScaling(world, botSpawningList, allowOneShotScan)
+    local aiSub = ResolveAISubsystem(world, allowOneShotScan == true)
     local patched = 0
 
     if Core.IsValidObj(aiSub) then
@@ -1823,6 +2258,27 @@ local function UnlockDifficultyScaling(world, botSpawningList)
                 SafeSetField(randRange, "X", 0.0)
                 SafeSetField(randRange, "Y", 0.0)
                 patched = patched + 1
+            end
+            -- Unlock PowerWeapon.Allow in ActiveDifficultyScaling.Parameters (DA_BotDifficulty_Arena sets it false even on Hard!)
+            if Config.bot_coaching_ftue and Config.bot_coaching_ftue.allow_power_weapons ~= false then
+                local paramsMap = Core.SafeGet(diffCfg, "Parameters")
+                if paramsMap ~= nil then
+                    local entries = SnapshotTMap(paramsMap)
+                    for i = 1, #entries do
+                        local e = entries[i]
+                        local tagStr = e and FormatGameplayTag(e.key) or ""
+                        if tagStr:find("PowerWeapon.Allow", 1, true) and e.val ~= nil then
+                            local defVal = SafeGetField(e.val, "DefaultValue")
+                            if type(defVal) == "number" and defVal < 0.5 then
+                                SafeSetField(e.val, "DefaultValue", 1.0)
+                                patched = patched + 1
+                            elseif defVal == false then
+                                SafeSetField(e.val, "DefaultValue", true)
+                                patched = patched + 1
+                            end
+                        end
+                    end
+                end
             end
         end
     end
@@ -1890,7 +2346,7 @@ local function ApplyMatchLevelUnlockers(gs, allowOneShotScan, tag)
     local nP = UnlockPortalOptions(opts.portal, opts.map_settings)
     local nF = UnlockBotCoachingFTUE(opts.ftue)
     local nA = UnlockAdaptiveDifficulty(opts.adaptive)
-    local nD, topTag = UnlockDifficultyScaling(world, opts.bot_spawning)
+    local nD, topTag = UnlockDifficultyScaling(world, opts.bot_spawning, allowOneShotScan)
     local nH = UnlockHTNPerformanceOptions(opts.htn_perf)
     if nP > 0 or nF > 0 or nA > 0 or nD > 0 or nH > 0 then
         State.match_options_applied = true
@@ -1946,13 +2402,11 @@ local function TuneController(ctrl)
     return true
 end
 
-local function EnforceBotBlackboard(ctrl)
+local function EnforceBotBlackboard(ctrl, botRec)
     local cfg = Config.blackboard_unlock
     if type(cfg) ~= "table" or cfg.enabled == false or not Core.IsValidObj(ctrl) then return 0 end
-    local bb = Core.SafeGet(ctrl, "Blackboard")
-    if not Core.IsValidObj(bb) then return 0 end
-    local schema = GetOrBuildBlackboardSchema(bb)
-    if not schema then return 0 end
+    local bb, schema = GetBotBlackboardAndSchema(botRec, ctrl)
+    if not bb or not schema then return 0 end
 
     local writes = 0
     if cfg.allow_portal_actions == true and schema.keys["AllowPortalActions"] == "Bool" then
@@ -2022,22 +2476,134 @@ local function ReadPlayerTeamIdCached(ps, info, nowClock)
     return tid
 end
 
-local function ReadPlayerHealthCached(ps, info)
+local function ReadPlayerVitalsCached(ps, info, nowClock)
     local hSet = info and info.health_set or nil
     if not Core.IsValidObj(hSet) then
         hSet = Core.SafeGet(ps, "HealthAttributeSet")
         if info and Core.IsValidObj(hSet) then
             info.health_set = hSet
+            info.vitals_meta_at = 0.0
         end
     end
     if Core.IsValidObj(hSet) then
-        local cur = SafeGetField(Core.SafeGet(hSet, "Health"), "CurrentValue")
-        local maxH = SafeGetField(Core.SafeGet(hSet, "MaxHealth"), "CurrentValue")
-        if type(cur) == "number" then
-            return cur, (type(maxH) == "number" and maxH > 0) and maxH or 100.0
+        -- Cache MaxHealth / MaxArmor once every 5.0s (saves ~100 reflection calls/tick at 24 players!)
+        if info and (nowClock or 0.0) >= (info.vitals_meta_at or 0.0) then
+            info.vitals_meta_at = (nowClock or 0.0) + 5.0
+            local maxH = SafeGetField(Core.SafeGet(hSet, "MaxHealth"), "CurrentValue")
+            local maxA = SafeGetField(Core.SafeGet(hSet, "MaxArmor"), "CurrentValue")
+            info.max_hp = (type(maxH) == "number" and maxH > 0) and maxH or 100.0
+            info.max_armor = (type(maxA) == "number" and maxA > 0) and maxA or 0.0
+        end
+        local maxHp = (info and info.max_hp) or 100.0
+        local maxArmor = (info and info.max_armor) or 0.0
+        local readBonus = ((Director.snap_seq % 4) == 0)
+        local okV, cur, armor, bonusHp = pcall(_readVitalsFast, hSet, maxArmor > 0.0, readBonus)
+        if okV and type(cur) == "number" then
+            return cur, maxHp, armor, maxArmor, bonusHp
         end
     end
-    return 100.0, 100.0
+    return 100.0, 100.0, 0.0, 0.0, 0.0
+end
+
+local function ClassifyWeaponName(nameStr)
+    local low = tostring(nameStr or ""):lower()
+    if #low == 0 then return 0, nil end
+    -- Weapon-specific event tag classification (Part 2 BotChatter prep)
+    local evType = nil
+    if low:find("bfb", 1, true) or low:find("baseballbat", 1, true) or low:find("gravbat", 1, true) then
+        evType = "bfb_kill"
+    elseif low:find("rocket", 1, true) or low:find("launcher", 1, true) or low:find("phobos", 1, true) then
+        evType = "rocket_kill"
+    elseif low:find("railgun", 1, true) or low:find("rail_", 1, true) then
+        evType = "railgun_kill"
+    elseif low:find("sniper", 1, true) or low:find("borealis", 1, true) then
+        evType = "sniper_kill"
+    elseif low:find("shotgun", 1, true) or low:find("plow", 1, true) or low:find("plough", 1, true) or low:find("charger", 1, true) then
+        evType = "shotgun_kill"
+    end
+    -- Weapon tactical class: 0=MID, 1=CQC, 2=PRECISION, 3=POWER_SPLASH
+    if evType == "rocket_kill" or low:find("plasma", 1, true) or low:find("grenade", 1, true) or low:find("gravitas", 1, true) then
+        return 3, evType
+    elseif evType == "bfb_kill" or evType == "shotgun_kill" or low:find("smg", 1, true)
+        or low:find("submachine", 1, true) or low:find("blitz", 1, true) or low:find("cadence", 1, true)
+    then
+        return 1, evType
+    elseif evType == "sniper_kill" or evType == "railgun_kill" or low:find("carbine", 1, true)
+        or low:find("battlerifle", 1, true) or low:find("_br", 1, true) or low:find("dmr", 1, true)
+        or low:find("marksman", 1, true) or low:find("warden", 1, true) or low:find("rattler", 1, true)
+    then
+        return 2, evType
+    end
+    return 0, evType
+end
+
+-- Pure O(1) equipped weapon + live ammo reader via cached UGF1047QuickBarComponent
+local function ReadPlayerWeaponO1(ps, pawn, info, nowClock)
+    if not info then return 0, nil, nil, "" end
+    if info.weapon_refresh_at and nowClock < info.weapon_refresh_at and info.weapon_class ~= nil then
+        return info.weapon_class, info.live_ammo, info.active_weapon_addr, info.weapon_name or ""
+    end
+    local isCustom = (State.effective_brain_mode == "custom_cpp")
+    info.weapon_refresh_at = nowClock + (isCustom and 0.60 or 1.80)
+
+    if not Core.IsValidObj(State.cls_quickbar) and not State.tried_cls_quickbar then
+        State.tried_cls_quickbar = true
+        State.cls_quickbar = StaticFindSafe("/Script/GameFramework1047.GF1047QuickBarComponent")
+    end
+
+    local qb = info.quickbar_comp
+    if not Core.IsValidObj(qb) and Core.IsValidObj(State.cls_quickbar) then
+        if nowClock < (info.qb_retry_after or 0.0) then
+            info.weapon_class = info.weapon_class or 0
+            return info.weapon_class, info.live_ammo, info.active_weapon_addr, info.weapon_name or ""
+        end
+        if Core.IsValidObj(ps) then
+            local ok, c = Core.SafeCall(ps, "GetComponentByClass", State.cls_quickbar)
+            if ok and Core.IsValidObj(c) then qb = c end
+        end
+        if not Core.IsValidObj(qb) and Core.IsValidObj(pawn) then
+            local ok, c = Core.SafeCall(pawn, "GetComponentByClass", State.cls_quickbar)
+            if ok and Core.IsValidObj(c) then qb = c end
+        end
+        if Core.IsValidObj(qb) then
+            info.quickbar_comp = qb
+        else
+            info.qb_retry_after = nowClock + 6.0
+        end
+    end
+
+    if Core.IsValidObj(qb) then
+        local slots = Core.SafeGet(qb, "ReplicatedSlotSelections")
+        local items = slots and SafeGetField(slots, "Items") or nil
+        if items ~= nil then
+            local arr = Core.SnapshotTArray(items)
+            for i = 1, #arr do
+                local it = arr[i]
+                if it ~= nil then
+                    local barTag = FormatGameplayTag(SafeGetField(it, "BarId"))
+                    if barTag:find("Weapons", 1, true) or #arr == 1 then
+                        local inst = SafeGetField(it, "ItemInstance")
+                        if Core.IsValidObj(inst) then
+                            info.active_weapon_addr = Core.GetAddressKey(inst)
+                            local repAmmo = Core.SafeGet(inst, "ReplicatedAmmo")
+                            local amt = repAmmo and SafeGetField(repAmmo, "Amount") or nil
+                            if type(amt) == "number" then info.live_ammo = math.floor(amt) end
+                            local def = Core.SafeGet(inst, "ItemDefinition")
+                            local wName = Core.IsValidObj(def) and Core.GetObjFullName(def) or Core.GetObjFullName(inst)
+                            info.weapon_name = wName
+                            local wCls, evTag = ClassifyWeaponName(wName)
+                            info.weapon_class = wCls
+                            info.weapon_event_tag = evTag
+                            return info.weapon_class, info.live_ammo, info.active_weapon_addr, info.weapon_name
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    info.weapon_class = info.weapon_class or 0
+    return info.weapon_class, info.live_ammo, info.active_weapon_addr, info.weapon_name or ""
 end
 
 local function ReadBotAmmoAndReload(ctrl)
@@ -2050,79 +2616,387 @@ local function ReadBotAmmoAndReload(ctrl)
     return ammoVal, relVal
 end
 
-local function EmitMatchSnapshotO1(snapPS, nowClock)
+-- Pure O(1) Live Active Portal Discovery from already-cached PortalWall UObjects (ZERO FindAllOf!)
+local function CollectLivePortalsO1(nowClock)
+    local portals = {}
+    local seenPortal = {}
+    for wid, wRec in pairs(Director.walls_by_id) do
+        local wallObj = wRec and wRec.obj or nil
+        if Core.IsValidObj(wallObj) then
+            local attached = Core.SafeGet(wallObj, "AttachedPortals")
+            if attached ~= nil then
+                local nAtt = Core.GetArrayNum(attached)
+                if nAtt == nil or nAtt > 0 then
+                    local arr = Core.SnapshotTArray(attached)
+                    for i = 1, #arr do
+                        local pObj = arr[i]
+                        if Core.IsValidObj(pObj) then
+                            local pAddr = Core.GetAddressKey(pObj)
+                            if not seenPortal[pAddr] then
+                                seenPortal[pAddr] = true
+                                local repState = Core.SafeGet(pObj, "ReplicatedDesiredState")
+                                local bActive = repState and SafeGetField(repState, "bIsActive")
+                                if bActive == nil or IsTruthyFlag(bActive) then
+                                    local ownerPs = Core.SafeGet(pObj, "OwnerPlayerState")
+                                    local ownerInfo = Core.IsValidObj(ownerPs) and ResolvePlayerStateInfoO1(ownerPs, nowClock) or nil
+                                    local ownerTeam = (ownerInfo and Core.IsValidObj(ownerPs)) and ReadPlayerTeamIdCached(ownerPs, ownerInfo, nowClock) or -1
+                                    local ownerIsBot = (ownerInfo and ownerInfo.is_bot == true) or false
+                                    local ownerKey = ownerInfo and (ownerIsBot and ownerInfo.ctrl_addr or ownerInfo.ps_addr) or nil
+                                    local linkedPortal = Core.SafeGet(pObj, "LinkedPortal")
+                                    local isLinked = Core.IsValidObj(linkedPortal)
+                                    local linkedWall = Core.SafeGet(pObj, "LinkedPortalWall")
+                                    local linkedWallId = -1
+                                    if Core.IsValidObj(linkedWall) then
+                                        linkedWallId = Director.wall_id_by_addr[Core.GetAddressKey(linkedWall)] or -1
+                                    end
+                                    local isLeft = IsTruthyFlag(Core.SafeGet(pObj, "bIsLeftPortal"))
+                                    local px, py, pz = wRec.x, wRec.y, wRec.z
+                                    if repState then
+                                        local rLoc = SafeGetField(repState, "Location")
+                                        if rLoc then
+                                            local rx, ry, rz = ReadVec3XYZ(rLoc, px, py, pz)
+                                            if rx ~= 0.0 or ry ~= 0.0 or rz ~= 0.0 then px, py, pz = rx, ry, rz end
+                                        end
+                                    end
+                                    if ownerInfo then
+                                        ownerInfo.last_portal_active_at = nowClock
+                                    end
+                                    portals[#portals + 1] = {
+                                        wall_id = wid,
+                                        team = ownerTeam,
+                                        is_linked = isLinked,
+                                        linked_wall_id = linkedWallId,
+                                        owner_is_bot = ownerIsBot,
+                                        owner_key = ownerKey,
+                                        is_left = isLeft,
+                                        x = px, y = py, z = pz,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    Director.live_portal_count = #portals
+    return portals
+end
+
+-- O(1) Death & Tactical/Weapon Kill Attribution (ZERO extra scans; only inspects DeathInfo on hp<=0.5!)
+local function ResolveKillerInfoFromActor(actor, depth)
+    if not Core.IsValidObj(actor) or (depth or 0) > 3 then return nil end
+    local addr = Core.GetAddressKey(actor)
+    local hit = State.ps_cache[addr] or State.ps_by_pawn_addr[addr]
+    if hit then return hit end
+    local aPs = Core.SafeGet(actor, "PlayerState")
+    if Core.IsValidObj(aPs) then
+        local psHit = State.ps_cache[Core.GetAddressKey(aPs)]
+        if psHit then return psHit end
+    end
+    local inst = Core.SafeGet(actor, "Instigator")
+    if Core.IsValidObj(inst) and inst ~= actor then
+        local r = ResolveKillerInfoFromActor(inst, (depth or 0) + 1)
+        if r then return r end
+    end
+    local okO, own = Core.SafeCall(actor, "GetOwner")
+    if okO and Core.IsValidObj(own) and own ~= actor then
+        local r = ResolveKillerInfoFromActor(own, (depth or 0) + 1)
+        if r then return r end
+    end
+    return nil
+end
+
+local function PollPlayerDeathEventO1(ps, pawn, info, key, team, vx, vy, vz, isAlive, nowClock)
+    if not Core.IsValidObj(pawn) or not info then return end
+    local pawnAddr = Core.GetAddressKey(pawn)
+    if info.death_pawn_addr ~= pawnAddr then
+        info.death_pawn_addr = pawnAddr
+        info.health_comp = Core.SafeGet(pawn, "HealthComponent")
+        info.prev_death_state = 0
+    end
+    -- Fast-path: alive healthy players are NOT dead — skip DeathInfo struct reflection completely!
+    if isAlive and (info.prev_death_state or 0) == 0 then return end
+
+    local hc = info.health_comp
+    if not Core.IsValidObj(hc) then return end
+
+    local dInfo = Core.SafeGet(hc, "DeathInfo")
+    local dState = dInfo and SafeGetField(dInfo, "DeathState") or 0
+    if type(dState) ~= "number" then dState = 0 end
+
+    if (dState > 0 or not isAlive) and (info.prev_death_state or 0) == 0 then
+        info.prev_death_state = (dState > 0) and dState or 1
+        local victimPrevStreak = info.kill_streak or 0
+        info.kill_streak = 0
+
+        -- 1) Primary: DeathInfo.ContextHandle via UAbilitySystemBlueprintLibrary (verified!)
+        local killerInfo = nil
+        local killerKey = ""
+        local causerName = ""
+        if not Core.IsValidObj(State.asc_bp_lib) then
+            State.asc_bp_lib = StaticFindSafe("/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary")
+        end
+        local ctx = dInfo and SafeGetField(dInfo, "ContextHandle") or nil
+        if ctx and Core.IsValidObj(State.asc_bp_lib) then
+            local okI, instig = Core.SafeCall(State.asc_bp_lib, "EffectContextGetOriginalInstigatorActor", ctx)
+            if okI and Core.IsValidObj(instig) then killerInfo = ResolveKillerInfoFromActor(instig, 0) end
+            if not killerInfo then
+                local okI2, instig2 = Core.SafeCall(State.asc_bp_lib, "EffectContextGetInstigatorActor", ctx)
+                if okI2 and Core.IsValidObj(instig2) then killerInfo = ResolveKillerInfoFromActor(instig2, 0) end
+            end
+            local okC, causer = Core.SafeCall(State.asc_bp_lib, "EffectContextGetEffectCauser", ctx)
+            if okC and Core.IsValidObj(causer) then
+                causerName = Core.GetObjFullName(causer)
+                if not killerInfo then killerInfo = ResolveKillerInfoFromActor(causer, 0) end
+            end
+            if #causerName == 0 then
+                local okS, srcObj = Core.SafeCall(State.asc_bp_lib, "EffectContextGetSourceObject", ctx)
+                if okS and Core.IsValidObj(srcObj) then
+                    causerName = Core.GetObjFullName(srcObj)
+                end
+            end
+        end
+        -- 2) Fallback: pawn:GetLastDamagedBy()
+        if not killerInfo then
+            local okL, lastDmg = Core.SafeCall(pawn, "GetLastDamagedBy")
+            if okL and Core.IsValidObj(lastDmg) then
+                killerInfo = ResolveKillerInfoFromActor(lastDmg, 0)
+            end
+        end
+
+        local killerPS = nil
+        local weaponEvTag = nil
+        local wasPortalKill = false
+        local killerStreak = 0
+
+        if killerInfo and killerInfo ~= info then
+            killerKey = (killerInfo.is_bot and killerInfo.ctrl_addr or killerInfo.ps_addr) or ""
+            killerPS = killerInfo.ps
+            killerInfo.kill_streak = (killerInfo.kill_streak or 0) + 1
+            killerStreak = killerInfo.kill_streak
+
+            -- Feed human kills directly into Human Playbook observer (zero disk I/O!)
+            if not killerInfo.is_bot then
+                local kActor = State.actors_by_key[killerKey]
+                local kx = kActor and kActor.x or vx
+                local ky = kActor and kActor.y or vy
+                local kz = kActor and kActor.z or vz
+                BotPlaybook.OnHumanKill(nowClock, killerKey, kx, ky, kz, vx, vy, vz, Config.playbook)
+            end
+
+            -- Attribute weapon-specific & tactical kill events
+            local _, evTag = ClassifyWeaponName(causerName)
+            if not evTag then evTag = killerInfo.weapon_event_tag end
+            weaponEvTag = evTag
+            if evTag then
+                EmitTacticalEvent(evTag, {
+                    actor = killerInfo.name,
+                    actor_is_bot = killerInfo.is_bot,
+                    victim = info.name,
+                    weapon = (#causerName > 0) and causerName or (killerInfo.weapon_name or ""),
+                })
+            end
+            if killerInfo.last_portal_active_at and (nowClock - killerInfo.last_portal_active_at) <= 6.0 then
+                wasPortalKill = true
+                EmitTacticalEvent("portal_kill", {
+                    actor = killerInfo.name,
+                    actor_is_bot = killerInfo.is_bot,
+                    victim = info.name,
+                })
+            end
+            if victimPrevStreak >= 3 then
+                EmitTacticalEvent("streak_shutdown", {
+                    actor = killerInfo.name,
+                    actor_is_bot = killerInfo.is_bot,
+                    victim = info.name,
+                    extra = { ended_streak = victimPrevStreak },
+                })
+            end
+        end
+
+        -- Trigger merged context-aware BotChatter directly from this single O(1) death event!
+        BotChatter.OnKillEvent({
+            victim_ps = ps,
+            killer_ps = killerPS,
+            victim_key = info.ps_addr,
+            killer_key = killerInfo and killerInfo.ps_addr or nil,
+            victim_name = info.name,
+            killer_name = killerInfo and killerInfo.name or "",
+            victim_is_bot = info.is_bot == true,
+            killer_is_bot = (killerInfo and killerInfo.is_bot == true) or false,
+            victim_prev_streak = victimPrevStreak,
+            killer_streak = killerStreak,
+            weapon_event_tag = weaponEvTag,
+            is_portal_kill = wasPortalKill,
+        }, Config.chatter)
+
+        -- Queue recent death for C++ Director 4.5s Trade-Fragging
+        Director.pending_deaths[#Director.pending_deaths + 1] = {
+            team = team, x = vx, y = vy, z = vz, killer_key = killerKey,
+        }
+    elseif isAlive and dState == 0 then
+        info.prev_death_state = 0
+    end
+end
+
+local function EmitMatchSnapshotO1(tickPlayers, validCount, nowClock)
     if not IsDirectorEnabled() or not Director.map_loaded then return end
 
     Director.snap_seq = Director.snap_seq + 1
     State.actors_by_key = {}
+    State.ps_by_pawn_addr = {}
 
-    local actorLines = {}
-    local teamSet = {}
+    for k in pairs(_reuseTeamSet) do
+        _reuseTeamSet[k] = nil
+    end
+    local humanCount = 0
     local distinctTeams = 0
     local actorCount = 0
+    local lineCount = 1 -- slot 1 reserved for header "H|..."
 
-    for i = 1, #snapPS do
+    for i = 1, validCount do
         if actorCount >= 24 then break end
-        local ps = snapPS[i]
-        if Core.IsValidObj(ps) and not Core.IsCDO(ps) then
-            local info = ResolvePlayerStateInfoO1(ps, nowClock)
-            local isBot = info.is_bot
-            local ctrl = info.ctrl
-            local key = nil
-            if isBot then
-                key = info.ctrl_addr
-            else
-                key = info.ps_addr
-            end
+        local entry = tickPlayers[i]
+        local ps = entry.ps
+        local info = entry.info
+        local isBot = info.is_bot
+        local ctrl = info.ctrl
+        local key = isBot and info.ctrl_addr or info.ps_addr
 
-            if key then
-                local team = ReadPlayerTeamIdCached(ps, info, nowClock)
-                if team ~= 254 then
-                    if not teamSet[team] then
-                        teamSet[team] = true
-                        distinctTeams = distinctTeams + 1
+        if key then
+            local team = ReadPlayerTeamIdCached(ps, info, nowClock)
+            if team ~= 254 then
+                if not _reuseTeamSet[team] then
+                    _reuseTeamSet[team] = true
+                    distinctTeams = distinctTeams + 1
+                end
+                local pawn = entry.pawn
+                local hasPawn = entry.has_pawn
+                local hp, maxHp, armor, maxArmor, bonusHp = ReadPlayerVitalsCached(ps, info, nowClock)
+                local alive = hasPawn and hp > 0.5
+                local px, py, pz = 0.0, 0.0, 0.0
+                local vx, vy, vz = 0.0, 0.0, 0.0
+                local lx, ly, lz = 1.0, 0.0, 0.0
+                local ammo, isRel = 24, 0
+                local weaponClass = info.weapon_class or 0
+                local botRec = isBot and State.patched_controllers[key] or nil
+                local isColdBot = (botRec ~= nil and botRec.lod == 2)
+
+                if hasPawn then
+                    if entry.pawn_addr ~= "" then
+                        State.ps_by_pawn_addr[entry.pawn_addr] = info
                     end
-                    local pawn = Core.SafeGet(ps, "PawnPrivate")
-                    local hp, maxHp = ReadPlayerHealthCached(ps, info)
-                    local alive = Core.IsValidObj(pawn) and hp > 0.5
-                    local px, py, pz = 0.0, 0.0, 0.0
-                    local vx, vy, vz = 0.0, 0.0, 0.0
-                    local lx, ly, lz = 1.0, 0.0, 0.0
-                    local ammo, isRel = 24, 0
-
-                    if alive then
-                        local okL, loc = Core.SafeCall(pawn, "K2_GetActorLocation")
-                        px, py, pz = ReadVec3XYZ(okL and loc or nil, 0.0, 0.0, 0.0)
-                        local okV, vel = Core.SafeCall(pawn, "GetVelocity")
-                        vx, vy, vz = ReadVec3XYZ(okV and vel or nil, 0.0, 0.0, 0.0)
-                        local okF, fwd = Core.SafeCall(pawn, "GetActorForwardVector")
-                        lx, ly, lz = ReadVec3XYZ(okF and fwd or nil, 1.0, 0.0, 0.0)
-                        -- Note: In custom_cpp, CentralPlanning is paused so BB.EquippedAmmoCount is stale;
-                        -- keep default ammo=24/isRel=0 to avoid false RELOAD_COVER & save 46 BB calls/tick.
-                        if isBot and State.effective_brain_mode == "hybrid" then
-                            ammo, isRel = ReadBotAmmoAndReload(ctrl)
+                    local readKinematics = alive and (not isColdBot or ((Director.snap_seq % 2) == 0))
+                    local readFwd = alive and (not isColdBot or isCustomMode)
+                    local okK, kpx, kpy, kpz, kvx, kvy, kvz, klx, kly, klz = pcall(_readPawnKinematics, pawn, readKinematics, readFwd)
+                    if okK then
+                        px, py, pz = kpx, kpy, kpz
+                        if alive then
+                            vx, vy, vz = kvx, kvy, kvz
+                            lx, ly, lz = klx, kly, klz
                         end
                     end
-
-                    State.actors_by_key[key] = { pawn = pawn, ctrl = ctrl, ps = ps, is_bot = isBot }
-                    actorCount = actorCount + 1
-                    actorLines[#actorLines + 1] = string.format(
-                        "A|%s|%d|%d|%d|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.3f|%.3f|%.3f|%d|%d",
-                        key, isBot and 1 or 0, alive and 1 or 0, team, hp, maxHp,
-                        px, py, pz, vx, vy, vz, lx, ly, lz, ammo, isRel
-                    )
+                    if alive and readKinematics then
+                        local wCls, liveAmmo = ReadPlayerWeaponO1(ps, pawn, info, nowClock)
+                        weaponClass = wCls or 0
+                        if type(liveAmmo) == "number" then ammo = liveAmmo end
+                    end
                 end
+
+                actorCount = actorCount + 1
+                local aRec = _reuseActorEntries[actorCount]
+                if not aRec then
+                    aRec = {}
+                    _reuseActorEntries[actorCount] = aRec
+                end
+                aRec.pawn = pawn
+                aRec.ctrl = ctrl
+                aRec.ps = ps
+                aRec.is_bot = isBot
+                aRec.alive = alive
+                aRec.x = px
+                aRec.y = py
+                aRec.z = pz
+                aRec.info = info
+                aRec.team = team
+                aRec.key = key
+                State.actors_by_key[key] = aRec
+
+                if not isBot then
+                    humanCount = humanCount + 1
+                    local hRec = _reuseHumanActors[humanCount]
+                    if hRec then
+                        hRec.key = key
+                        hRec.x = px
+                        hRec.y = py
+                        hRec.z = pz
+                        hRec.alive = alive
+                    else
+                        _reuseHumanActors[humanCount] = {
+                            key = key, x = px, y = py, z = pz, alive = alive,
+                        }
+                    end
+                end
+
+                lineCount = lineCount + 1
+                _reuseOutLines[lineCount] = string.format(
+                    "A|%s|%d|%d|%d|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.3f|%.3f|%.3f|%d|%d|%.1f|%.1f|%.1f|%d",
+                    key, isBot and 1 or 0, alive and 1 or 0, team, hp, maxHp,
+                    px, py, pz, vx, vy, vz, lx, ly, lz, ammo, isRel,
+                    armor, maxArmor, bonusHp, weaponClass
+                )
             end
         end
     end
 
     if actorCount == 0 then return end
 
+    for i = humanCount + 1, #_reuseHumanActors do
+        _reuseHumanActors[i] = nil
+    end
+
+    -- Pass 2 (O(N), N<=24): Poll deaths AFTER all ps_by_pawn_addr & actor positions are populated
+    -- Fast-path skips DeathInfo reflection on alive healthy actors (~1-2 reads/tick instead of 48!)
+    for _, act in pairs(State.actors_by_key) do
+        PollPlayerDeathEventO1(act.ps, act.pawn, act.info, act.key, act.team, act.x, act.y, act.z, act.alive, nowClock)
+    end
+
+    -- Collect O(1) active portals every 2nd snapshot (~250ms, 50% less wall reflection; zero perceived lag!)
+    local livePortals = Director.last_live_portals
+    if (not livePortals) or ((Director.snap_seq % 2) == 1) then
+        livePortals = CollectLivePortalsO1(nowClock)
+        Director.last_live_portals = livePortals
+    end
+    if humanCount > 0 then
+        BotPlaybook.ObserveTick(nowClock, _reuseHumanActors, livePortals, Config.playbook)
+    end
+
     local isFFA = (actorCount > 2) and (distinctTeams <= 1 or distinctTeams >= (actorCount - 1))
-    local outLines = {
-        string.format("H|%d|%.3f|%d", Director.snap_seq, nowClock - State.match_start_clock, isFFA and 1 or 0),
-    }
-    for i = 1, #actorLines do outLines[#outLines + 1] = actorLines[i] end
+    _reuseOutLines[1] = string.format("H|%d|%.3f|%d", Director.snap_seq, nowClock - State.match_start_clock, isFFA and 1 or 0)
+
+    -- Stream O(1) active portals to C++ Director
+    for i = 1, #livePortals do
+        local lp = livePortals[i]
+        lineCount = lineCount + 1
+        _reuseOutLines[lineCount] = string.format(
+            "P|%d|%d|%d|%d|%d|%.1f|%.1f|%.1f",
+            lp.wall_id, lp.team, lp.is_linked and 1 or 0, lp.linked_wall_id,
+            lp.owner_is_bot and 1 or 0, lp.x, lp.y, lp.z
+        )
+    end
+
+    -- Stream recent deaths for 4.5s Trade-Fragging
+    local nDeaths = #Director.pending_deaths
+    for i = 1, nDeaths do
+        local de = Director.pending_deaths[i]
+        lineCount = lineCount + 1
+        _reuseOutLines[lineCount] = string.format(
+            "D|%d|%.1f|%.1f|%.1f|%s",
+            de.team, de.x, de.y, de.z, tostring(de.killer_key or "")
+        )
+        Director.pending_deaths[i] = nil
+    end
 
     -- Live objectives (strictly skip in Slayer/Deathmatch & skip inactive bIsActive==false actors!)
     if not State.is_slayer_mode then
@@ -2139,7 +3013,8 @@ local function EmitMatchSnapshotO1(snapPS, nowClock)
                             repTeam = SafeGetField(Core.SafeGet(rec.obj, "ObjectiveTeam"), "TeamID")
                         end
                         local teamId = (type(repTeam) == "number") and math.floor(repTeam) or -1
-                        outLines[#outLines + 1] = string.format("O|%.1f|%.1f|%.1f|%d", ox, oy, oz, teamId)
+                        lineCount = lineCount + 1
+                        _reuseOutLines[lineCount] = string.format("O|%.1f|%.1f|%.1f|%d", ox, oy, oz, teamId)
                     end
                 end
             end
@@ -2150,11 +3025,12 @@ local function EmitMatchSnapshotO1(snapPS, nowClock)
     local nLos = #Director.pending_los
     for i = 1, nLos do
         local lf = Director.pending_los[i]
-        outLines[#outLines + 1] = string.format("LOS|%s|%s|%d", lf.bot_key, lf.enemy_key, lf.visible and 1 or 0)
+        lineCount = lineCount + 1
+        _reuseOutLines[lineCount] = string.format("LOS|%s|%s|%d", lf.bot_key, lf.enemy_key, lf.visible and 1 or 0)
+        Director.pending_los[i] = nil
     end
-    Director.pending_los = {}
 
-    Core.WriteFile(SNAP_PATH, table.concat(outLines, "\n") .. "\n")
+    Core.WriteFile(SNAP_PATH, table.concat(_reuseOutLines, "\n", 1, lineCount) .. "\n")
     if Director.fn_notify_snapshot then pcall(Director.fn_notify_snapshot) end
 end
 
@@ -2167,7 +3043,7 @@ local function ExecuteBudgetedLosTrace(world, botKey, enemyKey, bx, by, bz, ex, 
     if not Core.IsValidObj(ctrl) or not Core.IsValidObj(enemyPawn) then return end
 
     -- Primary: ultra-fast native AController::LineOfSightTo (zero FHitResult allocation!)
-    local okLos, vis = Core.SafeCall(ctrl, "LineOfSightTo", enemyPawn, { X = 0.0, Y = 0.0, Z = 0.0 }, false)
+    local okLos, vis = Core.SafeCall(ctrl, "LineOfSightTo", enemyPawn, _ZERO_VEC, false)
     if okLos and type(vis) == "boolean" then
         Bench.los_traces = Bench.los_traces + 1
         Bench.los_backend = "LineOfSightTo"
@@ -2182,10 +3058,12 @@ local function ExecuteBudgetedLosTrace(world, botKey, enemyKey, bx, by, bz, ex, 
     if Core.IsValidObj(ksl) and Core.IsValidObj(world) then
         local botPawn = botActor.pawn
         local ignore = Core.IsValidObj(botPawn) and { botPawn, enemyPawn } or { enemyPawn }
+        _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = bx, by, bz
+        _reuseVecB.X, _reuseVecB.Y, _reuseVecB.Z = ex, ey, ez
         local okT, hit = Core.SafeCall(
             ksl, "LineTraceSingle", world,
-            { X = bx, Y = by, Z = bz }, { X = ex, Y = ey, Z = ez },
-            0, false, ignore, 0, {}, true
+            _reuseVecA, _reuseVecB,
+            0, false, ignore, 0, _reuseHit, true
         )
         if okT and type(hit) == "boolean" then
             Bench.los_traces = Bench.los_traces + 1
@@ -2197,16 +3075,43 @@ local function ExecuteBudgetedLosTrace(world, botKey, enemyKey, bx, by, bz, ex, 
     end
 end
 
+local INTERACT_BB_KEYS = { "InteractionActor", "InteractionObject", "CurrentInteractionActor" }
+
+local function ReadWeakActorSafe(val)
+    if val == nil then return nil end
+    if Core.IsValidObj(val) then return val end
+    if type(val) == "userdata" or type(val) == "table" then
+        local fn = val.Get
+        if type(fn) == "function" then
+            local ok, res = pcall(fn, val)
+            if ok and Core.IsValidObj(res) then return res end
+        end
+    end
+    return nil
+end
+
+local function UpdateLiveItemPadsO1(nowClock)
+    local pads = Director.live_item_pads
+    if #pads == 0 or nowClock < (Director.live_item_pads_next_poll or 0.0) then return end
+    Director.live_item_pads_next_poll = nowClock + 0.60
+    for i = 1, #pads do
+        local pad = pads[i]
+        if pad and Core.IsValidObj(pad.obj) then
+            pad.active_pickup = ReadWeakActorSafe(Core.SafeGet(pad.obj, "SpawnedPickup"))
+        elseif pad then
+            pad.active_pickup = nil
+        end
+    end
+end
+
 local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
     local dCfg = Config.director or {}
     if dCfg.apply_to_blackboard == false then return false end
 
     local ctrl = botRec.ctrl
     if not Core.IsValidObj(ctrl) then return false end
-    local bb = Core.SafeGet(ctrl, "Blackboard")
-    if not Core.IsValidObj(bb) then return false end
-    local schema = GetOrBuildBlackboardSchema(bb)
-    if not schema then return false end
+    local bb, schema = GetBotBlackboardAndSchema(botRec, ctrl)
+    if not bb or not schema then return false end
 
     local lod = tonumber(p[3]) or 2
     local playType = p[4] or "NONE"
@@ -2220,10 +3125,96 @@ local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
     local targetKey = p[30] or ""
     local desiredRole = tonumber(p[31]) or 0
     local engageAction = tonumber(p[32]) or 0
+    local shieldEscapeFlag = (p[33] == "1")
 
     botRec.lod = lod
     local preset = GetActiveSkillPreset()
     local wroteAny = false
+
+    local isIdleRoam = (engageAction == 0 and playType == "NONE" and not shieldEscapeFlag and botRec.last_hybrid_role ~= 3)
+    if isIdleRoam and (#Director.live_item_pads == 0 or (nowClock - (botRec.last_pickup_try or 0.0)) < 4.0) then
+        botRec.fsm_state = "HYB_ROAM"
+        return false
+    end
+
+    if shieldEscapeFlag then
+        EmitTacticalEvent("shield_escape", {
+            actor = botRec.name, actor_is_bot = true,
+            extra = { entry_wall = entryId, exit_wall = exitId, mode = "hybrid" },
+        })
+        BotChatter.OnTacticalPlay(botRec.ps, "shield_escape", Config.chatter)
+    end
+
+    -- 0) Classic / Pickup Yield & O(1) ItemPad Weapon Seeking:
+    --    a) If the bot's native HTN is already interacting with a weapon pickup, NEVER pull it away!
+    local htInteracting = false
+    local interactFNs = schema.interact_fnames
+    if interactFNs then
+        for ki = 1, #interactFNs do
+            local okI, iObj = Core.SafeCall(bb, "GetValueAsObject", interactFNs[ki])
+            if okI and Core.IsValidObj(iObj) then
+                htInteracting = true
+                break
+            end
+        end
+    end
+    if htInteracting then
+        botRec.fsm_state = "HYB_PICKUP"
+        return false
+    end
+
+    --    b) O(1) cached ItemPad check (refreshed once per 0.25s for the whole map, zero per-bot polling!)
+    if engageAction ~= 2 and engageAction ~= 4 and not shieldEscapeFlag
+        and #Director.live_item_pads > 0
+        and (nowClock - (botRec.last_pickup_try or 0.0)) >= 4.0
+    then
+        UpdateLiveItemPadsO1(nowClock)
+        local selfActor = State.actors_by_key[p[2] or ""]
+        if selfActor and selfActor.x then
+            local bestPad, bestPickup, bestDistSq = nil, nil, 1e18
+            local sx, sy, sz = selfActor.x, selfActor.y, selfActor.z
+            for pi = 1, #Director.live_item_pads do
+                local pad = Director.live_item_pads[pi]
+                local pickup = pad and pad.active_pickup or nil
+                if pickup and Core.IsValidObj(pickup) then
+                    local dx, dy, dz = pad.x - sx, pad.y - sy, pad.z - sz
+                    local dSq = dx * dx + dy * dy + dz * dz
+                    local maxR = pad.is_power and 2400.0 or 1600.0
+                    if dSq <= (maxR * maxR) and dSq < bestDistSq then
+                        bestDistSq = dSq
+                        bestPad = pad
+                        bestPickup = pickup
+                    end
+                end
+            end
+            if bestPad and bestPickup then
+                if bestDistSq <= (240.0 * 240.0) then
+                    botRec.last_pickup_try = nowClock
+                    if schema.keys["InteractionActor"] == "Object" then
+                        Core.SafeCall(bb, "SetValueAsObject", CachedFName("InteractionActor"), bestPickup)
+                    end
+                    if schema.keys["InteractionObject"] == "Object" then
+                        Core.SafeCall(bb, "SetValueAsObject", CachedFName("InteractionObject"), bestPickup)
+                    end
+                    local pawnAddr = Core.IsValidObj(selfActor.pawn) and Core.GetAddressKey(selfActor.pawn) or ""
+                    local abCache = (pawnAddr ~= "") and EnsureBotAbilityCache(botRec, pawnAddr) or botRec.ab_cache
+                    if abCache and abCache.interact then
+                        ActivateBotAbility(abCache.asc, abCache.interact, "interact")
+                    end
+                    botRec.fsm_state = "HYB_PICKUP"
+                    return true
+                elseif schema.keys["MovementTargetLocation"] == "Vector"
+                    and (nowClock - (botRec.last_move_time or 0.0)) >= 1.25
+                then
+                    botRec.last_move_time = nowClock
+                    _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = bestPad.x, bestPad.y, bestPad.z
+                    Core.SafeCall(bb, "SetValueAsVector", CachedFName("MovementTargetLocation"), _reuseVecA)
+                    botRec.fsm_state = "HYB_SEEK_WEAPON"
+                    return true
+                end
+            end
+        end
+    end
 
     -- 1) Non-Disruptive Tactical Role, Hunt & Low-HP Evade Steering
     --    CRITICAL: NEVER overwrite CurrentEnemy/CustomFocusLocation/K2_SetFocus every 125ms during active
@@ -2231,8 +3222,33 @@ local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
     local targetActor = (#targetKey > 0) and State.actors_by_key[targetKey] or nil
     local targetPawn = (targetActor and Core.IsValidObj(targetActor.pawn)) and targetActor.pawn or nil
 
-    if engageAction == 3 and dCfg.hybrid_evade_retreat ~= false then
-        -- LOW-HP SURVIVAL: Switch Role -> Evade (3) ONCE on entry + ShootAndScoot (1) + Portal Escape!
+    if engageAction == 4 and playType == "CLOSE_PORTAL" then
+        -- Active Enemy Portal Counterplay: point TargetPortalWall at enemy portal wall (latched!)
+        botRec.fsm_state = "HYB_CLOSE_PORTAL"
+        local latchLock = tonumber(dCfg.portal_latch_lock_s) or 2.5
+        local portalBusy = (nowClock < (botRec.portal_lock_until or 0.0))
+        if not portalBusy and schema.keys["PortalActionStarted"] == "Bool" then
+            local okP, started = Core.SafeCall(bb, "GetValueAsBool", CachedFName("PortalActionStarted"))
+            if okP and started == true then portalBusy = true end
+        end
+        local enemyWallRec = Director.walls_by_id[entryId]
+        local enemyWall = (enemyWallRec and Core.IsValidObj(enemyWallRec.obj)) and enemyWallRec.obj or nil
+        if not portalBusy and enemyWall and schema.keys["TargetPortalWall"] == "Object" then
+            if Core.SafeCall(bb, "SetValueAsObject", CachedFName("TargetPortalWall"), enemyWall) then
+                botRec.portal_lock_until = nowClock + latchLock
+                Director.applied_portal_closes = Director.applied_portal_closes + 1
+                Director.applied_plays = Director.applied_plays + 1
+                EmitTacticalEvent("portal_closed", {
+                    actor = botRec.name, actor_is_bot = true,
+                    extra = { wall_id = entryId, mode = "hybrid" },
+                })
+                BotChatter.OnTacticalPlay(botRec.ps, "portal_closed", Config.chatter)
+                wroteAny = true
+            end
+        end
+        return wroteAny
+    elseif engageAction == 3 and dCfg.hybrid_evade_retreat ~= false then
+        -- LOW-HP / SHIELD-BREAK SURVIVAL: Switch Role -> Evade (3) ONCE on entry + ShootAndScoot (1) + Portal Escape!
         botRec.fsm_state = (playType == "ESCAPE") and "HYB_PORTAL_ESC" or "HYB_EVADE"
         if botRec.last_hybrid_role ~= 3 then
             botRec.last_hybrid_role = 3
@@ -2241,13 +3257,13 @@ local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
             if schema.keys["CombatRole"] == "Enum" then Core.SafeCall(bb, "SetValueAsEnum", CachedFName("CombatRole"), 3) end
             if schema.combat_move_key then Core.SafeCall(bb, "SetValueAsEnum", CachedFName(schema.combat_move_key), 1) end
             if hasMove and schema.keys["MovementTargetLocation"] == "Vector" then
-                Core.SafeCall(bb, "SetValueAsVector", CachedFName("MovementTargetLocation"), { X = mx, Y = my, Z = mz })
+                _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = mx, my, mz
+                Core.SafeCall(bb, "SetValueAsVector", CachedFName("MovementTargetLocation"), _reuseVecA)
             end
             wroteAny = true
         end
     elseif (engageAction == 1 or engageAction == 2) and dCfg.hybrid_focus_hunt ~= false and preset.focus_hunt ~= false then
         botRec.fsm_state = (engageAction == 2) and "HYB_DUEL" or "HYB_HUNT"
-        -- Restore Role -> SearchAndDestroy (0) ONCE when recovering from Evade
         if botRec.last_hybrid_role == 3 then
             botRec.last_hybrid_role = 0
             if schema.keys["Role"] == "Enum" then Core.SafeCall(bb, "SetValueAsEnum", CachedFName("Role"), 0) end
@@ -2256,41 +3272,43 @@ local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
         end
 
         if targetPawn then
-            local targetPawnAddr = Core.GetAddressKey(targetPawn)
-            local targetIsHuman = (targetActor and targetActor.is_bot == false)
-            local curEnemy = nil
-            local curEnemyAddr = ""
-            if schema.keys["CurrentEnemy"] == "Object" then
-                local okE, ce = Core.SafeCall(bb, "GetValueAsObject", CachedFName("CurrentEnemy"))
-                if okE and Core.IsValidObj(ce) then
-                    curEnemy = ce
-                    curEnemyAddr = Core.GetAddressKey(ce)
-                end
-            end
-
-            -- Switch CurrentEnemy ONLY when bot currently has NO enemy (wakes idle bots to hunt/focus
-            -- without EVER corrupting 1047's Perception/FireWeapon state!).
-            -- When target is a real human with confirmed LOS, also switch once if bot was locked onto another bot
-            -- (2.5s cooldown so bursts are never interrupted).
-            local wantHumanSnap = targetIsHuman and (engageAction == 2)
-                and (curEnemyAddr ~= targetPawnAddr)
-                and ((nowClock - (botRec.last_enemy_switch_time or 0.0)) >= 2.5)
-
-            if (not curEnemy) or wantHumanSnap then
-                botRec.last_enemy_switch_time = nowClock
+            local pollEnemy = (botRec.last_target_key ~= targetKey) or ((nowClock - (botRec.last_enemy_poll_at or 0.0)) >= 0.40)
+            if pollEnemy then
+                botRec.last_target_key = targetKey
+                botRec.last_enemy_poll_at = nowClock
+                local targetPawnAddr = Core.GetAddressKey(targetPawn)
+                local targetIsHuman = (targetActor and targetActor.is_bot == false)
+                local curEnemy = nil
+                local curEnemyAddr = ""
                 if schema.keys["CurrentEnemy"] == "Object" then
-                    Core.SafeCall(bb, "SetValueAsObject", CachedFName("CurrentEnemy"), targetPawn)
-                    wroteAny = true
+                    local okE, ce = Core.SafeCall(bb, "GetValueAsObject", CachedFName("CurrentEnemy"))
+                    if okE and Core.IsValidObj(ce) then
+                        curEnemy = ce
+                        curEnemyAddr = Core.GetAddressKey(ce)
+                    end
                 end
-                if engageAction == 2 then
-                    Bench.hybrid_duels = Bench.hybrid_duels + 1
-                elseif not curEnemy and hasMove and schema.keys["MovementTargetLocation"] == "Vector"
-                    and (nowClock - (botRec.last_move_time or 0.0)) >= 1.5
-                then
-                    botRec.last_move_time = nowClock
-                    Core.SafeCall(bb, "SetValueAsVector", CachedFName("MovementTargetLocation"), { X = mx, Y = my, Z = mz })
-                    Bench.hybrid_hunts = Bench.hybrid_hunts + 1
-                    wroteAny = true
+
+                local wantHumanSnap = targetIsHuman and (engageAction == 2)
+                    and (curEnemyAddr ~= targetPawnAddr)
+                    and ((nowClock - (botRec.last_enemy_switch_time or 0.0)) >= 2.5)
+
+                if (not curEnemy) or wantHumanSnap then
+                    botRec.last_enemy_switch_time = nowClock
+                    if schema.keys["CurrentEnemy"] == "Object" then
+                        Core.SafeCall(bb, "SetValueAsObject", CachedFName("CurrentEnemy"), targetPawn)
+                        wroteAny = true
+                    end
+                    if engageAction == 2 then
+                        Bench.hybrid_duels = Bench.hybrid_duels + 1
+                    elseif not curEnemy and hasMove and schema.keys["MovementTargetLocation"] == "Vector"
+                        and (nowClock - (botRec.last_move_time or 0.0)) >= 1.5
+                    then
+                        botRec.last_move_time = nowClock
+                        _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = mx, my, mz
+                        Core.SafeCall(bb, "SetValueAsVector", CachedFName("MovementTargetLocation"), _reuseVecA)
+                        Bench.hybrid_hunts = Bench.hybrid_hunts + 1
+                        wroteAny = true
+                    end
                 end
             end
         end
@@ -2303,43 +3321,60 @@ local function ApplyHybridOrderToBotO1(botRec, nowClock, p)
         end
     end
 
-    -- 2) Precomputed Map-Portal-Graph Play Injection (ONLY when NOT in an active duel! NEVER write CustomFocusLocation!)
+    -- 2) LATCHED Precomputed Map-Portal-Graph + Human Playbook Injection (verified BB_Bot_Main_V2 keys ONLY!)
+    --    FIX (BetterBots 2.0): NEVER rewrite PreselectedEntrancePortalWall / PreselectedExitPortalWall every 125ms
+    --    while HTN_TraverseNewPortalRoute is executing (check PortalActionStarted + 2.5s latch lock!).
     if playType ~= "NONE" and engageAction ~= 2 then
-        local entryRec = Director.walls_by_id[entryId]
-        local exitRec = Director.walls_by_id[exitId]
-        local entryWall = (entryRec and Core.IsValidObj(entryRec.obj)) and entryRec.obj or nil
-        local exitWall = (exitRec and Core.IsValidObj(exitRec.obj)) and exitRec.obj or nil
-        if entryWall and exitWall then
-            if schema.keys["AllowPortalActions"] == "Bool" then
-                Core.SafeCall(bb, "SetValueAsBool", CachedFName("AllowPortalActions"), true)
-            end
-            if schema.keys["AllowCombatPortalActions"] == "Bool" then
-                Core.SafeCall(bb, "SetValueAsBool", CachedFName("AllowCombatPortalActions"), true)
-            end
+        local latchLock = tonumber(dCfg.portal_latch_lock_s) or 2.5
+        local portalBusy = (nowClock < (botRec.portal_lock_until or 0.0)) and (playType ~= "ESCAPE")
+        if not portalBusy and schema.keys["PortalActionStarted"] == "Bool" then
+            local okP, started = Core.SafeCall(bb, "GetValueAsBool", CachedFName("PortalActionStarted"))
+            if okP and started == true then portalBusy = true end
+        end
 
-            local wrotePortal = false
-            if schema.keys["PreselectedEntrancePortalWall"] == "Object" and Core.SafeCall(bb, "SetValueAsObject", CachedFName("PreselectedEntrancePortalWall"), entryWall) then wrotePortal = true end
-            if schema.keys["PreselectedExitPortalWall"] == "Object" and Core.SafeCall(bb, "SetValueAsObject", CachedFName("PreselectedExitPortalWall"), exitWall) then wrotePortal = true end
-            if schema.keys["TargetPortalWall"] == "Object" and Core.SafeCall(bb, "SetValueAsObject", CachedFName("TargetPortalWall"), entryWall) then wrotePortal = true end
-            if schema.keys["EntrancePortalWall"] == "Object" then Core.SafeCall(bb, "SetValueAsObject", CachedFName("EntrancePortalWall"), entryWall) end
-            if schema.keys["ExitPortalWall"] == "Object" then Core.SafeCall(bb, "SetValueAsObject", CachedFName("ExitPortalWall"), exitWall) end
-            if schema.keys["EntrancePortalLocation"] == "Vector" then Core.SafeCall(bb, "SetValueAsVector", CachedFName("EntrancePortalLocation"), { X = entryRec.x, Y = entryRec.y, Z = entryRec.z }) end
-            if schema.keys["ExitPortalLocation"] == "Vector" then Core.SafeCall(bb, "SetValueAsVector", CachedFName("ExitPortalLocation"), { X = exitRec.x, Y = exitRec.y, Z = exitRec.z }) end
-            if schema.keys["GoalBeyondPortal"] == "Vector" then Core.SafeCall(bb, "SetValueAsVector", CachedFName("GoalBeyondPortal"), { X = gx, Y = gy, Z = gz }) end
-
-            if wrotePortal then
-                wroteAny = true
-                Director.applied_plays = Director.applied_plays + 1
-                State.bb_writes_count = State.bb_writes_count + 1
-                if playType == "FLANK" then Director.applied_flanks = Director.applied_flanks + 1
-                elseif playType == "PEEK" then Director.applied_peeks = Director.applied_peeks + 1
-                elseif playType == "ESCAPE" then Director.applied_escapes = Director.applied_escapes + 1
-                elseif playType == "SHORTCUT" then Director.applied_shortcuts = Director.applied_shortcuts + 1
+        if not portalBusy then
+            local entryRec = Director.walls_by_id[entryId]
+            local exitRec = Director.walls_by_id[exitId]
+            local entryWall = (entryRec and Core.IsValidObj(entryRec.obj)) and entryRec.obj or nil
+            local exitWall = (exitRec and Core.IsValidObj(exitRec.obj)) and exitRec.obj or nil
+            if entryWall and exitWall then
+                if schema.keys["AllowPortalActions"] == "Bool" then
+                    Core.SafeCall(bb, "SetValueAsBool", CachedFName("AllowPortalActions"), true)
                 end
-                if Config.debug_tactics_log == true then
-                    Log(string.format("[Hybrid] %s [%s] -> %s (entry=#%d, exit=#%d)",
-                        tostring(botRec.name or botRec.ps_addr), LOD_TIER_NAMES[botRec.lod] or "?",
-                        tostring(playType), entryId, exitId))
+                if schema.keys["AllowCombatPortalActions"] == "Bool" then
+                    Core.SafeCall(bb, "SetValueAsBool", CachedFName("AllowCombatPortalActions"), true)
+                end
+
+                local wrotePortal = false
+                if schema.keys["PreselectedEntrancePortalWall"] == "Object"
+                    and Core.SafeCall(bb, "SetValueAsObject", CachedFName("PreselectedEntrancePortalWall"), entryWall)
+                then
+                    wrotePortal = true
+                end
+                if schema.keys["PreselectedExitPortalWall"] == "Object"
+                    and Core.SafeCall(bb, "SetValueAsObject", CachedFName("PreselectedExitPortalWall"), exitWall)
+                then
+                    wrotePortal = true
+                end
+                if schema.keys["TargetPortalWall"] == "Object" then
+                    Core.SafeCall(bb, "SetValueAsObject", CachedFName("TargetPortalWall"), entryWall)
+                end
+
+                if wrotePortal then
+                    botRec.portal_lock_until = nowClock + latchLock
+                    wroteAny = true
+                    Director.applied_plays = Director.applied_plays + 1
+                    State.bb_writes_count = State.bb_writes_count + 1
+                    if playType == "FLANK" then Director.applied_flanks = Director.applied_flanks + 1
+                    elseif playType == "PEEK" then Director.applied_peeks = Director.applied_peeks + 1
+                    elseif playType == "ESCAPE" then Director.applied_escapes = Director.applied_escapes + 1
+                    elseif playType == "SHORTCUT" then Director.applied_shortcuts = Director.applied_shortcuts + 1
+                    end
+                    if Config.debug_tactics_log == true then
+                        Log(string.format("[Hybrid] %s [%s] -> %s (entry=#%d, exit=#%d, latched %.1fs)",
+                            tostring(botRec.name or botRec.ps_addr), LOD_TIER_NAMES[botRec.lod] or "?",
+                            tostring(playType), entryId, exitId, latchLock))
+                    end
                 end
             end
         end
@@ -2385,7 +3420,8 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
 
     if hasAim and (nowClock - (botRec.last_aim_time or 0.0)) >= aimCadenceSec then
         botRec.last_aim_time = nowClock
-        if Core.SafeCall(ctrl, "SetControlRotation", { Pitch = aimPitch, Yaw = aimYaw, Roll = 0.0 }) then
+        _reuseRot.Pitch, _reuseRot.Yaw, _reuseRot.Roll = aimPitch, aimYaw, 0.0
+        if Core.SafeCall(ctrl, "SetControlRotation", _reuseRot) then
             Bench.aim_calls = Bench.aim_calls + 1
         end
     end
@@ -2400,8 +3436,9 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
         if goalMovedSq > 14400.0 or elapsed >= moveCadenceSec then
             botRec.last_move_time = nowClock
             botRec.last_move_x, botRec.last_move_y, botRec.last_move_z = mx, my, mz
+            _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = mx, my, mz
             -- UE5 AAIController::MoveToLocation(Dest, AcceptanceRadius, bStopOnOverlap, bUsePathfinding, bProjectDestinationToNavigation, bCanStrafe, FilterClass, bAllowPartialPath)
-            if Core.SafeCall(ctrl, "MoveToLocation", { X = mx, Y = my, Z = mz }, 65.0, true, true, true, true, nil, true) then
+            if Core.SafeCall(ctrl, "MoveToLocation", _reuseVecA, 65.0, true, true, true, true, nil, true) then
                 Bench.move_calls = Bench.move_calls + 1
             end
         end
@@ -2414,13 +3451,24 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
         local rightX, rightY = -fwdY, fwdX
         local inX = rightX * strafeX + fwdX * strafeY
         local inY = rightY * strafeX + fwdY * strafeY
-        Core.SafeCall(pawn, "AddMovementInput", { X = inX, Y = inY, Z = 0.0 }, 1.0, false)
+        _reuseVecA.X, _reuseVecA.Y, _reuseVecA.Z = inX, inY, 0.0
+        Core.SafeCall(pawn, "AddMovementInput", _reuseVecA, 1.0, false)
     end
 
-    -- 4) Auto-Discovered GAS Ability Actuation (Fire, Reload, LeftPortal, RightPortal, Melee, Jump, Crouch)
+    -- 4) Auto-Discovered Multi-Spec GAS Ability Actuation (Fire, Reload, Portals, ClosePortal, Melee, Jump, Crouch)
     local pawnAddr = Core.GetAddressKey(pawn)
     local ab = EnsureBotAbilityCache(botRec, pawnAddr)
     local asc = ab and ab.asc or nil
+    local psInfo = botRec.ps_addr and State.ps_cache[botRec.ps_addr] or nil
+    local activeWeapAddr = psInfo and psInfo.active_weapon_addr or nil
+
+    if p[33] == "1" then
+        EmitTacticalEvent("shield_escape", {
+            actor = botRec.name, actor_is_bot = true,
+            extra = { entry_wall = tonumber(p[5]) or -1, exit_wall = tonumber(p[6]) or -1, mode = "custom_cpp" },
+        })
+        BotChatter.OnTacticalPlay(botRec.ps, "shield_escape", Config.chatter)
+    end
 
     if wantJump then
         local okJ = (ab and ab.jump and ActivateBotAbility(asc, ab.jump)) or Core.SafeCall(pawn, "Jump")
@@ -2435,6 +3483,11 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
     end
 
     if ab and Core.IsValidObj(asc) then
+        -- Cleanly release/cancel held GA_WeaponFire before portal casts, reload, melee, or burst pauses!
+        if not wantFire or portalCmd ~= 0 or wantReload or wantMelee then
+            CancelActiveBotFire(botRec, asc)
+        end
+
         if portalCmd == 1 and ab.left_portal then
             if ActivateBotAbility(asc, ab.left_portal) then
                 Bench.ab_portal = Bench.ab_portal + 1
@@ -2445,16 +3498,31 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
                 Bench.ab_portal = Bench.ab_portal + 1
                 Director.applied_plays = Director.applied_plays + 1
             end
-        elseif wantReload and ab.reload then
-            if ActivateBotAbility(asc, ab.reload) then
+        elseif portalCmd == 3 then
+            -- Active Enemy Portal Counterplay: ClosePortal ability OR FirePortal replacement (native <=350 UU)
+            local closeEntry = ab.close_portal or ab.left_portal or ab.right_portal
+            if closeEntry and ActivateBotAbility(asc, closeEntry) then
+                Bench.ab_portal = Bench.ab_portal + 1
+                Director.applied_portal_closes = Director.applied_portal_closes + 1
+                Director.applied_plays = Director.applied_plays + 1
+                EmitTacticalEvent("portal_closed", {
+                    actor = botRec.name, actor_is_bot = true,
+                    extra = { wall_id = tonumber(p[5]) or -1, mode = "custom_cpp" },
+                })
+                BotChatter.OnTacticalPlay(botRec.ps, "portal_closed", Config.chatter)
+            end
+        elseif wantReload and ab.reload_specs and #ab.reload_specs > 0 then
+            if ActivateMultiSpecAbility(asc, ab.reload_specs, activeWeapAddr, "Reload") then
                 Bench.ab_reload = Bench.ab_reload + 1
             end
         elseif wantMelee and ab.melee then
             if ActivateBotAbility(asc, ab.melee) then
                 Bench.ab_melee = Bench.ab_melee + 1
             end
-        elseif wantFire and ab.fire then
-            if ActivateBotAbility(asc, ab.fire, "Fire") then
+        elseif wantFire and ab.fire_specs and #ab.fire_specs > 0 then
+            local okF, firedSpec = ActivateMultiSpecAbility(asc, ab.fire_specs, activeWeapAddr, "Fire")
+            if okF then
+                botRec.active_fire_spec = firedSpec
                 Bench.ab_fire = Bench.ab_fire + 1
             end
         end
@@ -2466,19 +3534,37 @@ local function ApplyCustomCppOrderToBotO1(botRec, nowClock, p)
     end
 end
 
+local function GetActiveOrdersPath()
+    if Director.fn_get_orders_slot then
+        local ok, isSlot1 = pcall(Director.fn_get_orders_slot, true)
+        if ok and isSlot1 == true then
+            return ORDERS_PATH_1
+        end
+    end
+    return ORDERS_PATH_0
+end
+
 local function ConsumeOrdersFromCpp(world, nowClock)
-    local text = Core.ReadFile(ORDERS_PATH)
+    local text = Core.ReadFile(GetActiveOrdersPath())
     if type(text) ~= "string" or #text == 0 then return end
 
     local cc = Config.custom_cpp or {}
-    local losBudget = math.max(1, math.floor(tonumber(cc.los_budget_per_tick) or 5))
-    local losExecuted = 0
     local isCustom = (State.effective_brain_mode == "custom_cpp")
+    local losBudget = math.max(1, math.floor(tonumber(cc.los_budget_per_tick) or 5))
+    -- Auto-scale LOS trace budget in large lobbies (14-24 bots) to protect 4-core CPU frame-times
+    if not isCustom then
+        losBudget = math.min(losBudget, (State.patched_controller_count >= 12) and 2 or 3)
+    elseif State.patched_controller_count >= 18 then
+        losBudget = math.min(losBudget, 2)
+    elseif State.patched_controller_count >= 12 then
+        losBudget = math.min(losBudget, 3)
+    end
+    local losExecuted = 0
 
     for line in text:gmatch("[^\r\n]+") do
         local tag = line:sub(1, 2)
         if tag == "H|" then
-            local p = SplitPipeFast(line)
+            local p = SplitPipeFast(line, _reuseSplit)
             if #p >= 7 then
                 local seq = tonumber(p[2]) or 0
                 if seq <= Director.last_orders_seq then return end
@@ -2489,7 +3575,7 @@ local function ConsumeOrdersFromCpp(world, nowClock)
                 Director.last_compute_us = tonumber(p[7]) or 0.0
             end
         elseif tag == "O|" then
-            local p = SplitPipeFast(line)
+            local p = SplitPipeFast(line, _reuseSplit)
             if #p >= 13 then
                 local botRec = State.patched_controllers[p[2]]
                 if botRec then
@@ -2501,7 +3587,7 @@ local function ConsumeOrdersFromCpp(world, nowClock)
                 end
             end
         elseif tag == "L|" and (isCustom or State.effective_brain_mode == "hybrid") and losExecuted < losBudget then
-            local p = SplitPipeFast(line)
+            local p = SplitPipeFast(line, _reuseSplit)
             if #p >= 9 then
                 losExecuted = losExecuted + 1
                 ExecuteBudgetedLosTrace(
@@ -2525,7 +3611,8 @@ local function PollCppDirectorResponsesO1(world, nowClock)
         end
     else
         if not Director.map_loaded and Core.FileExists(MAP_READY_PATH) then HandleMapReadyFromCpp() end
-        if Core.FileExists(ORDERS_PATH) then ConsumeOrdersFromCpp(world, nowClock) end
+        local oPath = GetActiveOrdersPath()
+        if Core.FileExists(oPath) then ConsumeOrdersFromCpp(world, nowClock) end
     end
 end
 
@@ -2535,6 +3622,7 @@ end
 
 local function RestoreAllUnlockedState(reason)
     ResumeAllStockBrains()
+    BotSkins.Restore()
 
     for addr, orig in pairs(State.orig_portal_opts) do
         if Core.IsValidObj(orig.obj) then
@@ -2620,7 +3708,14 @@ local function RestoreAllUnlockedState(reason)
     if reason then Log("Restored stock bot settings (" .. tostring(reason) .. ").") end
 end
 
-local function ClearMatchTransientState()
+local function ClearMatchTransientState(flushReason)
+    -- Flush Human Playbook ONLY on match end / map transition (ZERO combat disk I/O!)
+    if State.active_map_key and #State.active_map_key > 0 then
+        local saved = BotPlaybook.FlushToDisk(flushReason or "match_end", Config.playbook, false)
+        if saved and Director.started and Director.fn_notify_playbook then
+            pcall(Director.fn_notify_playbook)
+        end
+    end
     State.ai_subsystem = nil
     State.ai_sub_scanned_for_gs = ""
     State.match_options_applied = false
@@ -2630,6 +3725,7 @@ local function ClearMatchTransientState()
     State.first_live_bot_pawn_at = 0.0
     State.fallback_reason = ""
     State.objectives_scanned_for_gs = ""
+    State.item_pads_scanned_for_gs = ""
     State.is_slayer_mode = false
     State.logged_bot_ctrl_cls = false
     State.logged_fire_diag = false
@@ -2642,12 +3738,17 @@ local function ClearMatchTransientState()
     State.orig_bot_spawning = {}
     State.orig_htn_perf = {}
     State.orig_controllers = {}
+    State.bb_schemas = {}
     State.ps_cache = {}
+    State.ps_by_pawn_addr = {}
     State.patched_controllers = {}
     State.patched_controller_count = 0
     State.actors_by_key = {}
+    _reuseActorEntries = {}
     State.bb_writes_count = 0
     Bench.paused_htn_count = 0
+    BotRenamer.ResetMatchState()
+    BotChatter.ResetMatchState()
     ResetDirectorMatchState()
     ResetBenchCounters()
 end
@@ -2656,7 +3757,14 @@ end
 -- 10. Telemetry & Benchmarks (`betterbots_bench`, `betterbots_director_stats`, `betterbots_inspect`)
 --------------------------------------------------------------------------------
 
+local function RequestFreshDirectorStats()
+    if Director.started and Director.fn_request_stats then
+        pcall(Director.fn_request_stats)
+    end
+end
+
 local function RunBenchmarkReport(replyInChat)
+    RequestFreshDirectorStats()
     local st = Core.ReadJsonFile(STATS_PATH)
     local elapsed = math.max(1.0, os.clock() - (Bench.started_at > 0 and Bench.started_at or os.clock()))
     local losPerSec = Bench.los_traces / elapsed
@@ -2669,28 +3777,33 @@ local function RunBenchmarkReport(replyInChat)
     local pTotal = (st and tonumber(st.plays_total)) or Director.applied_plays
     local unstucks = (st and tonumber(st.unstuck_recoveries)) or 0
     local clumps = (st and tonumber(st.clump_blocks)) or 0
+    local pbSum = BotPlaybook.GetSummary()
+    local skSum = BotSkins.GetSummary()
 
     Log("================================================================")
-    Log("=== BetterBots (Stage 3) A/B BENCHMARK & TELEMETRY ===")
+    Log("=== BetterBots 2.0 BENCHMARK & TELEMETRY ===")
     Log("================================================================")
     Log(string.format("  Active brain_mode: %s | SkillPreset=%s (config=%s | mode='%s' | fallback='%s')",
         tostring(State.effective_brain_mode), tostring(State.active_skill_preset), tostring(Config.brain_mode),
         tostring(State.active_mode_name), #State.fallback_reason > 0 and State.fallback_reason or "none"))
-    Log(string.format("  AI-LOD Bots: Hot=%d | Warm=%d | Cold=%d | StockHTNPaused=%d | Tracked=%d",
-        hot, warm, cold, Bench.paused_htn_count, State.patched_controller_count))
+    Log(string.format("  AI-LOD Bots: Hot=%d | Warm=%d | Cold=%d | StockHTNPaused=%d | Tracked=%d | LivePortals=%d",
+        hot, warm, cold, Bench.paused_htn_count, State.patched_controller_count, Director.live_portal_count))
     Log(string.format("  Lua GameThread Actuation: avg=%.3f ms | last=%.3f ms | peak=%.3f ms (%d samples)",
         Bench.gt_avg_ms, Bench.gt_last_ms, Bench.gt_max_ms, Bench.tick_samples))
-    Log(string.format("  C++ Worker Compute:       avg=%.1f us | last=%.1f us | peak=%.1f us",
+    Log(string.format("  C++ Worker Compute:       avg=%.1f us | last=%.1f us | peak=%.1f us (BELOW_NORMAL)",
         avgUs, Director.last_compute_us, maxUs))
     Log(string.format("  Budgeted LOS Traces:      %.1f traces/sec (total=%d, backend=%s)",
         losPerSec, Bench.los_traces, tostring(Bench.los_backend)))
-    Log(string.format("  Hybrid Tactical Steering: Hunts=%d | DuelLocks=%d | LowHPEvades=%d | AppliedPortals=%d",
-        Bench.hybrid_hunts, Bench.hybrid_duels, Bench.hybrid_evades, Director.applied_plays))
-    Log(string.format("  Portal Maneuvers:         %.1f / min (total=%d | AntiClumpBlocks=%d | Map='%s' [%s, %d/%d walls])",
+    Log(string.format("  Hybrid Tactical Steering: Hunts=%d | DuelLocks=%d | LowHPEvades=%d | PortalCloses=%d | AppliedPortals=%d",
+        Bench.hybrid_hunts, Bench.hybrid_duels, Bench.hybrid_evades, Director.applied_portal_closes, Director.applied_plays))
+    Log(string.format("  Portal Maneuvers:         %.1f / min (total=%d | AntiClump=%d | Map='%s' [%s, %d/%d walls])",
         pPerMin, pTotal, clumps, tostring(State.active_map_key), tostring(Director.map_source),
         Director.map_resolved_walls, Director.map_wall_count))
-    Log(string.format("  Unstuck Recoveries:       %d | MoveTo=%d | Aim=%d",
-        unstucks, Bench.move_calls, Bench.aim_calls))
+    Log(string.format("  Human Playbook & Skins:   Pairs=%d Hotspots=%d (Trav=%d PKills=%d) | SkinsAssigned=%d Pools=%d",
+        pbSum.pair_count, pbSum.hotspot_count, pbSum.session_traversals, pbSum.session_portal_kills,
+        skSum.assigned_bots, skSum.loadout_assets_patched))
+    Log(string.format("  Unstuck Recoveries:       %d | MoveTo=%d | Aim=%d | Events=%d",
+        unstucks, Bench.move_calls, Bench.aim_calls, EventBus.total))
     Log(string.format("  GAS Ability Triggers:     Fire=%d | Reload=%d | Portal=%d | Melee=%d | Jump=%d (hookVerified=%s, backend=%s)",
         Bench.ab_fire, Bench.ab_reload, Bench.ab_portal, Bench.ab_melee, Bench.ab_jump,
         tostring(State.ability_hook_verified), tostring(Bench.ab_backend)))
@@ -2698,14 +3811,16 @@ local function RunBenchmarkReport(replyInChat)
 
     if replyInChat then
         NotifyChat(string.format(
-            "Bench [%s/%s]: LOD=%dH/%dW/%dC | LuaGT=%.2fms | C++=%.0fus | LOS=%.1f/s | Duels=%d Hunts=%d Evades=%d Portals=%d",
+            "Bench [%s/%s]: LOD=%dH/%dW/%dC | LuaGT=%.2fms | C++=%.0fus | Portals=%d (Live=%d) | PB=%dp/%dh | Skins=%d | Ev=%d",
             tostring(State.effective_brain_mode), tostring(State.active_skill_preset), hot, warm, cold,
-            Bench.gt_avg_ms, avgUs, losPerSec, Bench.hybrid_duels, Bench.hybrid_hunts, Bench.hybrid_evades, Director.applied_plays
+            Bench.gt_avg_ms, avgUs, Director.applied_plays, Director.live_portal_count,
+            pbSum.pair_count, pbSum.hotspot_count, skSum.assigned_bots, EventBus.total
         ))
     end
 end
 
 local function RunDirectorStats(replyInChat)
+    RequestFreshDirectorStats()
     local st = Core.ReadJsonFile(STATS_PATH)
     local mapName = (st and st.map_name) or State.active_map_key or "<none>"
     local walls = (st and tonumber(st.wall_count)) or Director.map_wall_count
@@ -2719,24 +3834,29 @@ local function RunDirectorStats(replyInChat)
     local pPeek = (st and tonumber(st.plays_peek)) or Director.applied_peeks
     local pEsc = (st and tonumber(st.plays_escape)) or Director.applied_escapes
     local pShort = (st and tonumber(st.plays_shortcut)) or Director.applied_shortcuts
+    local pClose = (st and tonumber(st.plays_portal_close)) or Director.applied_portal_closes
     local pTotal = (st and tonumber(st.plays_total)) or Director.applied_plays
+    local pbSum = BotPlaybook.GetSummary()
+    local skSum = BotSkins.GetSummary()
 
     Log("================================================================")
-    Log("=== BetterBots (Stage 3) C++ AI DIRECTOR STATS ===")
+    Log("=== BetterBots 2.0 C++ AI DIRECTOR STATS ===")
     Log("================================================================")
-    Log(string.format("  Mode=%s | DLL=%s (ramIPC=%s) | Map='%s' [%s %.2fms] | Walls=%d (%d resolved) | Objs=%d",
+    Log(string.format("  Mode=%s | DLL=%s (ramIPC=%s) | Map='%s' [%s %.2fms] | Walls=%d (%d resolved) | LivePortals=%d",
         tostring(State.effective_brain_mode), Director.started and "ACTIVE" or "OFFLINE", tostring(Director.ram_ipc),
         tostring(mapName), fromCache and "CACHE" or Director.map_source, loadMs,
-        walls, Director.map_resolved_walls, #Director.live_objectives))
-    Log(string.format("  C++=%.1f us avg | LuaGT=%.3f ms avg | LOD=%dH/%dW/%dC | Plays=%d (Flank=%d Peek=%d Esc=%d Short=%d)",
-        avgUs, Bench.gt_avg_ms, hot, warm, cold, pTotal, pFlank, pPeek, pEsc, pShort))
+        walls, Director.map_resolved_walls, Director.live_portal_count))
+    Log(string.format("  C++=%.1f us avg | LuaGT=%.3f ms avg | LOD=%dH/%dW/%dC | Plays=%d (F=%d P=%d E=%d S=%d Close=%d)",
+        avgUs, Bench.gt_avg_ms, hot, warm, cold, pTotal, pFlank, pPeek, pEsc, pShort, pClose))
+    Log(string.format("  Playbook: pairs=%d hotspots=%d | Skins: bots=%d assets=%d | Events=%d",
+        pbSum.pair_count, pbSum.hotspot_count, skSum.assigned_bots, skSum.loadout_assets_patched, EventBus.total))
     Log("================================================================")
 
     if replyInChat then
         NotifyChat(string.format(
-            "Stats [%s]: Map=%s (%d walls, %s) | C++=%.0fus | LOD=%dH/%dW/%dC | Plays=%d (F=%d P=%d E=%d S=%d)",
-            tostring(State.effective_brain_mode), tostring(mapName), walls, fromCache and "cache" or "scan",
-            avgUs, hot, warm, cold, pTotal, pFlank, pPeek, pEsc, pShort
+            "Stats [%s]: Map=%s (%d walls) | C++=%.0fus | Lua=%.2fms | LOD=%dH/%dW/%dC | Plays=%d (F=%d P=%d E=%d C=%d) | PB=%dp | Skins=%d",
+            tostring(State.effective_brain_mode), tostring(mapName), walls,
+            avgUs, Bench.gt_avg_ms, hot, warm, cold, pTotal, pFlank, pPeek, pEsc, pClose, pbSum.pair_count, skSum.assigned_bots
         ))
     end
 end
@@ -2848,14 +3968,22 @@ end
 --------------------------------------------------------------------------------
 
 local function ReloadConfig(reason)
-    Config = Core.LoadJsonConfig(MOD_DIR .. "config.json", DEFAULT_CONFIG, Log)
+    Config = HydrateConfigAliases(Core.LoadJsonConfig(MOD_DIR .. "config.json", DEFAULT_CONFIG, Log))
+    local phrasesData = Core.LoadJsonConfig(MOD_DIR .. "phrases.json", {}, Log)
+    local namesData = Core.LoadJsonConfig(MOD_DIR .. "bot_names.json", { fixed_names = {}, random_names = {} }, Log)
+    BotChatter.SetPhrases(phrasesData)
+    BotRenamer.SetNamesData(namesData)
+
     local targetMode = GetDesiredBrainMode()
     if reason == "startup" then
         State.effective_brain_mode = targetMode
     end
-    Log(string.format("(%s) Config loaded (enabled=%s, brain_mode=%s, portal_graph=%s, ai_lod=%s, losK=%d).",
-        tostring(reason), tostring(Config.enabled ~= false), tostring(targetMode),
-        tostring(Config.portal_graph_enabled ~= false), tostring(Config.ai_lod_enabled ~= false),
+    Log(string.format("(%s) Config loaded (enabled=%s, brain_mode=%s, skill=%s, playbook=%s, skins=%s, chatter=%s, names=%d, losK=%d).",
+        tostring(reason), tostring(Config.enabled ~= false), tostring(targetMode), tostring(Config.skill_preset),
+        tostring(Config.playbook and Config.playbook.enabled ~= false),
+        tostring(Config.skins and Config.skins.enabled ~= false),
+        tostring(Config.chatter and Config.chatter.enabled ~= false),
+        #(namesData.random_names or {}),
         math.floor(tonumber(Config.custom_cpp and Config.custom_cpp.los_budget_per_tick) or 5)))
 
     if reason ~= "startup" then
@@ -2864,7 +3992,10 @@ local function ReloadConfig(reason)
             ApplyBrainModeTransition(targetMode, "reload", false)
             local gs = EngineCtx:GetGameState(false)
             if Core.IsValidObj(gs) and (Config.host_only == false or EngineCtx:IsListenServerHost(false)) then
-                ApplyMatchLevelUnlockers(gs, true, "reload")
+                ApplyMatchLevelUnlockers(gs, false, "reload")
+                if Config.skins and Config.skins.enabled ~= false then
+                    BotSkins.OnMatchStart(Config.skins)
+                end
             end
         end
     else
@@ -2876,7 +4007,7 @@ local function TriggerManualMapScan(replyInChat)
     local gs = EngineCtx:GetGameState(true)
     if not Core.IsValidObj(gs) then
         if replyInChat then NotifyChat("No active match — enter a match before scanning map.")
-        else Log("betterbots_scan_map: No active match GameState.") end
+        else Log("scan_map: No active match GameState.") end
         return
     end
     if not Director.started then StartNativeDirector() end
@@ -2885,6 +4016,7 @@ local function TriggerManualMapScan(replyInChat)
     State.active_map_key = mapKey
     State.active_map_raw_path = rawPath
     local wc, sc, oc = ScanCurrentMapPortalGraph(mapKey, rawPath)
+    Core.RecordEvent(MOD_NAME, "map_scan", { map = mapKey, walls = wc, spawns = sc, objectives = oc })
     if replyInChat then
         NotifyChat(string.format("Scanned map '%s': %d walls, %d spawns, %d objectives -> maps/%s.json.", mapKey, wc, sc, oc, mapKey))
     end
@@ -2893,7 +4025,7 @@ end
 local function ApplySkillPresetLive(presetName, reason, replyInChat)
     local norm = NormalizeSkillPreset(presetName)
     if not norm then
-        if replyInChat then NotifyChat("Unknown skill preset. Use: !bb skill casual|competitive|sweaty|pro") end
+        if replyInChat then NotifyChat("Unknown skill preset. Use: /bb skill casual|competitive|sweaty|pro") end
         return false
     end
     State.skill_override = norm
@@ -2911,31 +4043,170 @@ local function ApplySkillPresetLive(presetName, reason, replyInChat)
     local p = SKILL_PRESETS[norm]
     local msg = string.format("Bot skill set to '%s' (Diff=%.2f-%.2f, FlatBoost=+%.1f, Rot=%.0fdeg/s, HumanFocus=%.2f, PortalCD=%.1fs, EvadeHP=%.0f%%).",
         norm, p.min_diff, p.max_diff, p.flat_boost or 0.0, p.rot_rate, p.human_focus, p.portal_cd, p.escape_hp * 100.0)
+    Core.RecordEvent(MOD_NAME, "skill_preset", { preset = norm, reason = tostring(reason) })
     if replyInChat then NotifyChat(msg) else Log(msg) end
     return true
 end
 
-local function HandleChatCommand(rawText)
-    local tokens = Core.SplitArgs(Core.Trim(rawText or ""))
-    if #tokens < 1 then return end
-    local head = tokens[1]:lower()
-    local sub = (tokens[2] or ""):lower()
-
-    if head == "!bots" then
-        if sub ~= "mode" and sub ~= "skill" and sub ~= "bench" and sub ~= "stats" and sub ~= "inspect"
-            and sub ~= "scan" and sub ~= "reload" and sub ~= "status"
-            and sub ~= "on" and sub ~= "off" and sub ~= "apply"
-        then return end
-    elseif head == "!bb" then
-        if sub == "" then sub = "bench" end
-    else
-        return
+local function BuildInspectSnapshot()
+    RequestFreshDirectorStats()
+    local botsSample = {}
+    local shown = 0
+    local sampleMax = math.max(1, math.floor(tonumber(Config.inspect_sample_count) or 5))
+    for _, rec in pairs(State.patched_controllers) do
+        if shown >= sampleMax then break end
+        if rec and Core.IsValidObj(rec.ctrl) then
+            shown = shown + 1
+            local ab = rec.ab_cache
+            local info = rec.ps_addr and State.ps_cache[rec.ps_addr] or nil
+            botsSample[#botsSample + 1] = {
+                name = tostring(rec.name),
+                lod = LOD_TIER_NAMES[rec.lod] or "?",
+                fsm_state = tostring(rec.fsm_state or "HTN"),
+                htn_paused = rec.stock_brain_paused == true,
+                weapon_class = info and info.weapon_class or 0,
+                abilities = {
+                    fire_specs = (ab and ab.fire_specs) and #ab.fire_specs or 0,
+                    reload_specs = (ab and ab.reload_specs) and #ab.reload_specs or 0,
+                    left_portal = (ab and ab.left_portal ~= nil) == true,
+                    right_portal = (ab and ab.right_portal ~= nil) == true,
+                    close_portal = (ab and ab.close_portal ~= nil) == true,
+                    melee = (ab and ab.melee ~= nil) == true,
+                    total_specs = ab and ab.total_specs or 0,
+                },
+            }
+        end
     end
 
+    return {
+        version = "2.0.0",
+        config = {
+            enabled = Config.enabled ~= false,
+            host_only = Config.host_only ~= false,
+            brain_mode = tostring(Config.brain_mode or "hybrid"),
+            skill_preset = tostring(State.active_skill_preset),
+            portal_graph_enabled = Config.portal_graph_enabled ~= false,
+            ai_lod_enabled = Config.ai_lod_enabled ~= false,
+            poll_interval_ms = tonumber(Config.poll_interval_ms) or 125,
+            playbook_enabled = Config.playbook and Config.playbook.enabled ~= false or false,
+            skins_enabled = Config.skins and Config.skins.enabled ~= false or false,
+        },
+        state = {
+            effective_brain_mode = tostring(State.effective_brain_mode),
+            active_mode_name = tostring(State.active_mode_name),
+            active_map_key = tostring(State.active_map_key),
+            fallback_reason = tostring(State.fallback_reason or ""),
+            tracked_bots = State.patched_controller_count,
+            paused_htn = Bench.paused_htn_count,
+            ability_hook_verified = State.ability_hook_verified == true,
+            director_started = Director.started == true,
+            map_loaded = Director.map_loaded == true,
+            map_wall_count = Director.map_wall_count,
+            map_resolved_walls = Director.map_resolved_walls,
+            map_source = tostring(Director.map_source or ""),
+            live_portals = Director.live_portal_count,
+            portal_closes = Director.applied_portal_closes,
+        },
+        bench = {
+            tick_samples = Bench.tick_samples,
+            gt_last_ms = tonumber(string.format("%.3f", Bench.gt_last_ms or 0)),
+            gt_avg_ms = tonumber(string.format("%.3f", Bench.gt_avg_ms or 0)),
+            gt_max_ms = tonumber(string.format("%.3f", Bench.gt_max_ms or 0)),
+            cpp_last_us = tonumber(string.format("%.1f", Director.last_compute_us or 0)),
+        },
+        playbook = BotPlaybook.GetSummary(),
+        skins = BotSkins.GetSummary(),
+        renamer = BotRenamer.GetSummary(),
+        chatter = BotChatter.GetSummary(),
+        events = {
+            total = EventBus.total,
+            counts = EventBus.counts,
+            recent = EventBus.ring,
+        },
+        sample_bots = botsSample,
+    }
+end
+
+local function BuildCurrentRenamerEntries(gs)
+    local entries = {}
+    local pa = Core.IsValidObj(gs) and Core.SafeGet(gs, "PlayerArray") or nil
+    if not pa then return entries end
+    local snap = Core.SnapshotTArray(pa)
+    local now = os.clock()
+    for i = 1, #snap do
+        local ps = snap[i]
+        if Core.IsValidObj(ps) and not Core.IsCDO(ps) then
+            local info = ResolvePlayerStateInfoO1(ps, now)
+            local rec = (info.is_bot and info.ctrl_addr) and State.patched_controllers[info.ctrl_addr] or nil
+            entries[#entries + 1] = {
+                ps = ps, ps_addr = info.ps_addr, ctrl = info.ctrl,
+                is_bot = info.is_bot, info = info, rec = rec,
+            }
+        end
+    end
+    return entries
+end
+
+local function CollectLiveBotPSList()
+    local out = {}
+    for _, rec in pairs(State.patched_controllers) do
+        if rec and Core.IsValidObj(rec.ps) then
+            out[#out + 1] = rec.ps
+        end
+    end
+    return out
+end
+
+local function HandleChatSubcommand(act)
+    Config.chatter = Config.chatter or {}
+    if act == "on" then
+        Config.chatter.enabled = true
+        Core.RecordEvent(MOD_NAME, "chatter_toggle", { enabled = true })
+        NotifyChat("Bot chatter ENABLED.")
+    elseif act == "off" then
+        Config.chatter.enabled = false
+        Core.RecordEvent(MOD_NAME, "chatter_toggle", { enabled = false })
+        NotifyChat("Bot chatter DISABLED.")
+    elseif act == "test" then
+        local bots = CollectLiveBotPSList()
+        if #bots == 0 then
+            NotifyChat("No live bots in match for test chat line.")
+            return
+        end
+        local ok, bName = BotChatter.TriggerTestLine(bots, Config.chatter)
+        if ok then
+            NotifyChat("Triggered test chat line for bot '" .. tostring(bName) .. "'.")
+        else
+            NotifyChat("Could not schedule test message (check phrases.json / chatter.enabled).")
+        end
+    else
+        local cs = BotChatter.GetSummary()
+        local rs = BotRenamer.GetSummary()
+        NotifyChat(string.format("Bot chat: enabled=%s | sent=%d | renamed=%d | usage: /bots chat [on|off|test]",
+            tostring(Config.chatter.enabled ~= false), cs.total_sent, rs.renamed_count))
+    end
+end
+
+local function HandleNamesSubcommand()
+    local gs = EngineCtx:GetGameState(true)
+    if not Core.IsValidObj(gs) then
+        NotifyChat("No active match GameState.")
+        return
+    end
+    local entries = BuildCurrentRenamerEntries(gs)
+    local n = BotRenamer.ApplyToEntries(entries, Config.renamer, true)
+    Core.RecordEvent(MOD_NAME, "force_rename", { count = tonumber(n) or 0 })
+    NotifyChat(string.format("Renamed %d bot(s).", n))
+end
+
+local function HandleBotsSlashCommand(args)
+    local sub = (args and args[1] and tostring(args[1]):lower()) or "status"
+    if sub == "" then sub = "status" end
+
     if sub == "mode" then
-        local target = tokens[3]
+        local target = args[2]
         if not target then
-            NotifyChat(string.format("Current brain_mode='%s' | skill='%s' (usage: !bb mode hybrid|custom|vanilla)",
+            NotifyChat(string.format("Current brain_mode='%s' | skill='%s' (usage: /bb mode hybrid|custom|vanilla)",
                 tostring(State.effective_brain_mode), tostring(State.active_skill_preset)))
             return
         end
@@ -2945,115 +4216,139 @@ local function HandleChatCommand(rawText)
             return
         end
         State.mode_override = norm
-        ApplyBrainModeTransition(norm, "chat", true)
+        Core.RecordEvent(MOD_NAME, "mode_change", { mode = norm })
+        ApplyBrainModeTransition(norm, "command", true)
     elseif sub == "skill" then
-        local target = tokens[3]
+        local target = args[2]
         if not target then
-            NotifyChat(string.format("Current skill='%s' (usage: !bb skill casual|competitive|sweaty|pro)", tostring(State.active_skill_preset)))
+            NotifyChat(string.format("Current skill='%s' (usage: /bb skill casual|competitive|sweaty|pro)", tostring(State.active_skill_preset)))
             return
         end
-        ApplySkillPresetLive(target, "chat", true)
+        ApplySkillPresetLive(target, "command", true)
+    elseif sub == "skins" then
+        local act = (args[2] and tostring(args[2]):lower()) or "status"
+        Config.skins = Config.skins or {}
+        if act == "on" then
+            Config.skins.enabled = true
+            local n = BotSkins.OnMatchStart(Config.skins)
+            NotifyChat(string.format("Bot skins ENABLED (pools=%d; new outfits apply on spawn).", n))
+        elseif act == "off" then
+            Config.skins.enabled = false
+            BotSkins.Restore()
+            NotifyChat("Bot skins DISABLED & stock bot pools restored.")
+        elseif act == "reroll" then
+            Config.skins.enabled = true
+            local bots = {}
+            for _, rec in pairs(State.patched_controllers) do
+                if rec and Core.IsValidObj(rec.ps) and rec.ps_addr then
+                    bots[#bots + 1] = { ps = rec.ps, key = rec.ps_addr, state = rec }
+                end
+            end
+            local nb, na = BotSkins.RerollAll(bots, Config.skins)
+            NotifyChat(string.format("Bot skins REROLLED (bots=%d, pools=%d; visible on next spawn).", nb, na))
+        else
+            local s = BotSkins.GetSummary()
+            NotifyChat(string.format("Bot skins: enabled=%s | assigned=%d | pools=%d | chars=%d portals=%d weapons=%d",
+                tostring(Config.skins.enabled ~= false), s.assigned_bots, s.loadout_assets_patched,
+                s.char_pool_size, s.portal_pool_size, s.weapon_pools_count))
+        end
+    elseif sub == "playbook" or sub == "pb" then
+        local act = (args[2] and tostring(args[2]):lower()) or "status"
+        Config.playbook = Config.playbook or {}
+        if act == "on" then
+            Config.playbook.enabled = true
+            SyncDirectorConfigToCpp()
+            NotifyChat("Human Playbook ENABLED (blend=" .. tostring(Config.playbook.blend_weight or 0.45) .. ").")
+        elseif act == "off" then
+            Config.playbook.enabled = false
+            SyncDirectorConfigToCpp()
+            NotifyChat("Human Playbook DISABLED.")
+        elseif act == "save" then
+            local ok, _, np, nh = BotPlaybook.FlushToDisk("cmd_save", Config.playbook, true)
+            if ok and Director.started and Director.fn_notify_playbook then
+                pcall(Director.fn_notify_playbook)
+            end
+            NotifyChat(string.format("Human Playbook %s for '%s' (%d pairs, %d hotspots).",
+                ok and "SAVED" or "empty/skipped", tostring(State.active_map_key), np or 0, nh or 0))
+        elseif act == "clear" then
+            BotPlaybook.ClearCurrentMap()
+            if Director.started and Director.fn_notify_playbook then
+                pcall(Director.fn_notify_playbook)
+            end
+            NotifyChat("Human Playbook CLEARED for '" .. tostring(State.active_map_key) .. "'.")
+        else
+            local s = BotPlaybook.GetSummary()
+            NotifyChat(string.format("Playbook [%s]: enabled=%s | pairs=%d hotspots=%d | sessionTrav=%d PKills=%d | dirty=%s",
+                tostring(s.map_key), tostring(Config.playbook.enabled ~= false),
+                s.pair_count, s.hotspot_count, s.session_traversals, s.session_portal_kills, tostring(s.dirty)))
+        end
+    elseif sub == "chat" or sub == "chatter" then
+        local act = (args[2] and tostring(args[2]):lower()) or "status"
+        HandleChatSubcommand(act)
+    elseif sub == "names" or sub == "rename" then
+        HandleNamesSubcommand()
     elseif sub == "bench" then
         RunBenchmarkReport(true)
     elseif sub == "stats" or sub == "status" then
         RunDirectorStats(true)
-    elseif sub == "inspect" then
-        RunInspect(true)
     elseif sub == "scan" then
         TriggerManualMapScan(true)
-    elseif sub == "reload" then
-        State.mode_override = nil
-        ReloadConfig("chat")
-        NotifyChat("Reloaded BetterBots config.json (mode=" .. tostring(State.effective_brain_mode) .. ").")
     elseif sub == "apply" then
         local gs = EngineCtx:GetGameState(true)
         if Core.IsValidObj(gs) then
-            local n = ApplyMatchLevelUnlockers(gs, true, "chat_apply")
+            local n = ApplyMatchLevelUnlockers(gs, false, "cmd_apply")
             NotifyChat(string.format("Re-applied unlockers (options=%d, tracked=%d).", n, State.patched_controller_count))
+        else
+            NotifyChat("No active match GameState.")
         end
     elseif sub == "on" then
         Config.enabled = true
-        ReloadConfig("chat_on")
+        ReloadConfig("cmd_on")
+        Core.RecordEvent(MOD_NAME, "toggle", { enabled = true })
         NotifyChat("BetterBots ENABLED (mode=" .. tostring(State.effective_brain_mode) .. ").")
     elseif sub == "off" then
         Config.enabled = false
-        RestoreAllUnlockedState("chat_off")
+        RestoreAllUnlockedState("cmd_off")
+        Core.RecordEvent(MOD_NAME, "toggle", { enabled = false })
         NotifyChat("BetterBots DISABLED & stock bots restored.")
+    else
+        NotifyChat("Usage: /bots [mode|skill|skins|playbook|chat|names|bench|stats|scan|apply|on|off]")
     end
 end
 
-local function OnChatBusEntry(entry)
-    if type(entry) ~= "table" then return end
-    if type(Config.chat_commands) == "table" and Config.chat_commands.enabled == false then return end
-    if entry.is_local ~= true then return end
-    local msg = Core.Trim(tostring(entry.msg or ""))
-    if #msg < 3 then return end
-    local low = msg:lower()
-    if low:sub(1, 5) == "!bots" or low:sub(1, 3) == "!bb" then
-        pcall(HandleChatCommand, msg)
+Core.RegisterCommand(MOD_NAME, "bots", HandleBotsSlashCommand, {
+    aliases = { "bb" },
+    usage = "/bots [mode|skill|skins|playbook|chat|names|bench|stats|scan|apply|on|off]",
+    description = "Control BetterBots 2.0 AI mode, skill, skins, human playbook, bot chat/names, portal scan & stats.",
+})
+
+-- Backwards-compatible `/botchat` command (merged from standalone BotChatter)
+Core.RegisterCommand(MOD_NAME, "botchat", function(args)
+    local sub = (args and args[1] and tostring(args[1]):lower()) or "status"
+    if sub == "names" or sub == "rename" then
+        HandleNamesSubcommand()
+    else
+        HandleChatSubcommand(sub)
     end
-end
+end, {
+    usage = "/botchat [on|off|test|names]",
+    description = "Shortcut for BetterBots merged bot chatter & bot name re-rolling.",
+})
 
-local function PollChatBus()
-    if not State.chat_bus then
-        State.chat_bus = Core.CreateChatBusSubscriber({ mod_name = MOD_NAME, engine = EngineCtx })
-        State.chat_bus_cb = OnChatBusEntry
-    end
-    State.chat_bus.Poll(State.chat_bus_cb)
-end
+Core.RegisterReload(MOD_NAME, function(reason)
+    State.mode_override = nil
+    ReloadConfig(reason or "reload")
+    local summary = string.format("enabled=%s, mode=%s, skill=%s",
+        tostring(Config.enabled ~= false),
+        tostring(State.effective_brain_mode),
+        tostring(State.active_skill_preset))
+    Core.RecordEvent(MOD_NAME, "reload", { summary = summary })
+    return summary
+end)
 
-local function RegisterConsoleCmds()
-    local simpleCmds = {
-        betterbots_inspect = function() RunInspect(false) end,
-        betterbots_director_stats = function() RunDirectorStats(false) end,
-        betterbots_bench = function() RunBenchmarkReport(false) end,
-        betterbots_scan_map = function() TriggerManualMapScan(false) end,
-        betterbots_reload = function() State.mode_override = nil; ReloadConfig("console") end,
-        betterbots_apply = function()
-            local gs = EngineCtx:GetGameState(true)
-            if Core.IsValidObj(gs) then ApplyMatchLevelUnlockers(gs, true, "console_apply") end
-        end,
-        betterbots_restore = function() RestoreAllUnlockedState("console_restore") end,
-    }
-    for name, fn in pairs(simpleCmds) do
-        pcall(function()
-            RegisterConsoleCommandHandler(name, function()
-                ExecuteInGameThread(function() pcall(fn) end)
-                return true
-            end)
-        end)
-    end
-
-    pcall(function()
-        RegisterConsoleCommandHandler("betterbots_mode", function(_, Parameters)
-            ExecuteInGameThread(function()
-                local arg = (type(Parameters) == "table" and Parameters[1]) or ""
-                local norm = NormalizeBrainMode(arg)
-                if not norm then
-                    Log("Usage: betterbots_mode hybrid|custom|vanilla (active=" .. tostring(State.effective_brain_mode) .. ")")
-                    return
-                end
-                State.mode_override = norm
-                ApplyBrainModeTransition(norm, "console", false)
-            end)
-            return true
-        end)
-    end)
-
-    pcall(function()
-        RegisterConsoleCommandHandler("betterbots_skill", function(_, Parameters)
-            ExecuteInGameThread(function()
-                local arg = (type(Parameters) == "table" and Parameters[1]) or ""
-                if not ApplySkillPresetLive(arg, "console", false) then
-                    Log("Usage: betterbots_skill casual|competitive|sweaty|pro (active=" .. tostring(State.active_skill_preset) .. ")")
-                end
-            end)
-            return true
-        end)
-    end)
-
-    Log("Registered console commands: betterbots_mode, betterbots_bench, betterbots_director_stats, betterbots_inspect, betterbots_scan_map, betterbots_reload, betterbots_apply, betterbots_restore")
-end
+Core.RegisterInspect(MOD_NAME, function()
+    return BuildInspectSnapshot()
+end)
 
 --------------------------------------------------------------------------------
 -- 12. Main O(1) GameThread Loop (Timed, Zero Closures, Zero Gameplay FindAllOf)
@@ -3062,24 +4357,38 @@ end
 local function RunTickBody()
     local tTickStart = os.clock()
 
-    PollChatBus()
     if Config.enabled == false then return end
 
     local gs = EngineCtx:GetGameState(false)
     if not Core.IsValidObj(gs) then
         if State.active_gs_addr ~= "" then
-            ClearMatchTransientState()
+            ClearMatchTransientState("match_end")
             State.active_gs_addr = ""
             State.active_map_key = ""
             State.active_map_raw_path = ""
             State.active_mode_name = ""
             Core.RunLuaGC(false)
         end
+        -- Trigger staggered host/lobby-only skin warmup ONLY for lobby leaders (never pure clients)
+        if not State.skins_warmup_started and Config.skins and Config.skins.enabled ~= false then
+            if EngineCtx:IsCustomLobbyLeader() then
+                State.skins_warmup_started = true
+                BotSkins.StartStaggeredWarmup(Config.skins)
+            end
+        end
         return
     end
 
+    -- GUARANTEED 0.0 ms NON-HOST OVERHEAD: P2P clients (`NM_Client`) return immediately
+    -- with zero AI work, zero skin/playbook work, zero snapshot writes, and zero C++ threads!
     if Config.host_only ~= false and not EngineCtx:IsListenServerHost(false) then
         return
+    end
+    State.skins_warmup_started = true
+
+    -- Lazy-start C++ Director ONLY on listen-server/standalone host
+    if not Director.started and GetDesiredBrainMode() ~= "vanilla_unlocked" then
+        StartNativeDirector()
     end
 
     local world = EngineCtx:GetWorld(false)
@@ -3087,7 +4396,7 @@ local function RunTickBody()
 
     local gsAddr = Core.GetAddressKey(gs)
     if gsAddr ~= State.active_gs_addr then
-        ClearMatchTransientState()
+        ClearMatchTransientState("map_change")
         State.active_gs_addr = gsAddr
         State.match_start_clock = tTickStart
         Core.RunLuaGC(false)
@@ -3114,20 +4423,29 @@ local function RunTickBody()
         end
         SyncDirectorConfigToCpp()
 
+        -- One-time match-start initialization (ZERO gameplay FindAllOf after match start!)
+        BotSkins.OnMatchStart(Config.skins)
+        BotPlaybook.ResetMatch(mapKey, Config.playbook)
+        BotRenamer.ResetMatchState()
+        BotChatter.ResetMatchState(EngineCtx:GetCurrentMapDisplayName())
+        State.last_chatter_tick_clock = 0.0
         ApplyMatchLevelUnlockers(gs, true, "match_start")
-        if Config.portal_graph_enabled ~= false and IsDirectorEnabled() then
-            RequestLoadMapGraph(mapKey)
-        end
+        -- Delay initial Map-Portal-Graph resolve until t=1.5s so streamed PortalWall sublevels are loaded!
+        State.map_load_requested = false
     else
         local elapsed = tTickStart - State.match_start_clock
         if State.match_reverify_stage == 0 and elapsed >= 1.5 then
             State.match_reverify_stage = 1
             ApplyMatchLevelUnlockers(gs, false, "match_reverify_1.5s")
+            BotSkins.EnsurePoolsPatched(Config.skins)
+            if not State.map_load_requested and Config.portal_graph_enabled ~= false and IsDirectorEnabled() then
+                State.map_load_requested = true
+                RequestLoadMapGraph(State.active_map_key)
+            end
         elseif State.match_reverify_stage == 1 and elapsed >= 4.0 then
             State.match_reverify_stage = 2
-            ApplyMatchLevelUnlockers(gs, true, "match_reverify_4.0s")
-            -- Re-resolve cached PortalWall UObjects once streamed sublevels finish loading;
-            -- if <50% matched (e.g. different sublevel portal layout), rebuild the graph once cleanly!
+            -- Pure O(1) OptionContainer reverify (ZERO FindAllOf hitches!)
+            ApplyMatchLevelUnlockers(gs, false, "match_reverify_4.0s")
             if Director.map_loaded and not State.wall_resolve_retry_done and Director.map_resolved_walls < Director.map_wall_count then
                 State.wall_resolve_retry_done = true
                 local res, _, liveCnt = ResolveCachedWallObjectsOnce("sublevel_ready_4s")
@@ -3138,9 +4456,9 @@ local function RunTickBody()
                 end
             end
         elseif State.match_reverify_stage == 2 and elapsed >= 12.0 then
-            -- Stage 3 reverify after pre-match loadout ends so AdaptiveDifficulty is always unlocked automatically
+            -- Pure O(1) reverify after pre-match loadout ends (ZERO FindAllOf hitches!)
             State.match_reverify_stage = 3
-            ApplyMatchLevelUnlockers(gs, true, "match_reverify_12s")
+            ApplyMatchLevelUnlockers(gs, false, "match_reverify_12s")
         end
     end
 
@@ -3159,82 +4477,162 @@ local function RunTickBody()
     local pa = Core.SafeGet(gs, "PlayerArray")
     if pa == nil then return end
 
-    local enforceIntervalSec = math.max(0.25, (tonumber(Config.blackboard_enforce_interval_ms) or 1000) / 1000.0)
-    local doPeriodicBBEnforce = (tTickStart - State.last_bb_enforce_clock) >= enforceIntervalSec
-    if doPeriodicBBEnforce then State.last_bb_enforce_clock = tTickStart end
+    local doPeriodicBBEnforce = (tTickStart - State.last_bb_enforce_clock) >= 2.0
+    if doPeriodicBBEnforce then
+        State.last_bb_enforce_clock = tTickStart
+        -- Prune destroyed/stale bot AIControllers so Tracked always equals exact live bot count
+        local liveCount = 0
+        for cAddr, rec in pairs(State.patched_controllers) do
+            if rec and Core.IsValidObj(rec.ctrl) then
+                liveCount = liveCount + 1
+            else
+                State.patched_controllers[cAddr] = nil
+            end
+        end
+        State.patched_controller_count = liveCount
+        -- Prune destroyed/stale PlayerState cache entries mid-match
+        for psKey, pInfo in pairs(State.ps_cache) do
+            if pInfo and not pInfo.is_cdo and not Core.IsValidObj(pInfo.ps) then
+                State.ps_cache[psKey] = nil
+            end
+        end
+    end
 
     local isCustomMode = (State.effective_brain_mode == "custom_cpp")
     local snap = Core.SnapshotTArray(pa)
+    local needsRename = false
+    local doChatterTick = ((tTickStart - (State.last_chatter_tick_clock or 0.0)) >= 0.50)
+    local botPSList = doChatterTick and {} or nil
+    local validCount = 0
 
     for i = 1, #snap do
         local ps = snap[i]
-        if Core.IsValidObj(ps) and not Core.IsCDO(ps) then
+        if Core.IsValidObj(ps) then
             local info = ResolvePlayerStateInfoO1(ps, tTickStart)
-            local ctrl = info.is_bot and info.ctrl or nil
-            if Core.IsValidObj(ctrl) then
-                local cAddr = info.ctrl_addr or Core.GetAddressKey(ctrl)
-                local rec = State.patched_controllers[cAddr]
+            if info then
                 local pawn = Core.SafeGet(ps, "PawnPrivate")
-                local pawnAddr = Core.IsValidObj(pawn) and Core.GetAddressKey(pawn) or ""
+                local hasPawn = Core.IsValidObj(pawn)
+                local pawnAddr = hasPawn and Core.GetAddressKey(pawn) or ""
 
-                if pawnAddr ~= "" and State.first_live_bot_pawn_at == 0.0 then
-                    State.first_live_bot_pawn_at = tTickStart
+                validCount = validCount + 1
+                local tickEntry = _reuseTickPlayers[validCount]
+                if not tickEntry then
+                    tickEntry = {}
+                    _reuseTickPlayers[validCount] = tickEntry
                 end
+                tickEntry.ps = ps
+                tickEntry.info = info
+                tickEntry.pawn = pawn
+                tickEntry.has_pawn = hasPawn
+                tickEntry.pawn_addr = pawnAddr
 
-                if not rec then
-                    TuneController(ctrl)
-                    if not isCustomMode then EnforceBotBlackboard(ctrl) end
-                    rec = {
-                        ctrl = ctrl, ps = ps, ps_addr = info.ps_addr,
-                        name = info.name,
-                        last_pawn_addr = pawnAddr, lod = 1,
-                        stock_brain_paused = false, saved_htn = nil,
-                        ab_cache = nil, fsm_state = "INIT",
-                        last_move_time = 0.0, last_aim_time = 0.0,
-                        is_crouched_by_us = false,
-                    }
-                    State.patched_controllers[cAddr] = rec
-                    State.patched_controller_count = State.patched_controller_count + 1
-                    if isCustomMode then
-                        PauseBotStockBrain(rec)
-                        if pawnAddr ~= "" then EnsureBotAbilityCache(rec, pawnAddr) end
+                local ctrl = info.is_bot and info.ctrl or nil
+                if Core.IsValidObj(ctrl) then
+                    if botPSList then botPSList[#botPSList + 1] = ps end
+                    if BotRenamer.NeedsRename(info.ps_addr) then needsRename = true end
+                    local cAddr = info.ctrl_addr or Core.GetAddressKey(ctrl)
+                    local rec = State.patched_controllers[cAddr]
+
+                    if pawnAddr ~= "" and State.first_live_bot_pawn_at == 0.0 then
+                        State.first_live_bot_pawn_at = tTickStart
                     end
-                else
-                    rec.ps = ps
-                    if isCustomMode then
-                        if not rec.stock_brain_paused then PauseBotStockBrain(rec) end
-                        if pawnAddr ~= "" and pawnAddr ~= rec.last_pawn_addr then
-                            rec.last_pawn_addr = pawnAddr
-                            EnsureBotAbilityCache(rec, pawnAddr)
-                            -- Re-pause in case respawn re-triggered bStartAILogicOnPossess
-                            rec.stock_brain_paused = false
-                            Bench.paused_htn_count = math.max(0, Bench.paused_htn_count - 1)
+
+                    if not rec then
+                        TuneController(ctrl)
+                        rec = {
+                            ctrl = ctrl, ps = ps, ps_addr = info.ps_addr,
+                            name = info.name,
+                            last_pawn_addr = pawnAddr, lod = 1,
+                            stock_brain_paused = false, saved_htn = nil,
+                            ab_cache = nil, fsm_state = "INIT",
+                            last_move_time = 0.0, last_aim_time = 0.0,
+                            portal_lock_until = 0.0,
+                            active_fire_spec = nil,
+                            is_crouched_by_us = false,
+                            next_bb_enforce_at = tTickStart + 1.5 + ((State.patched_controller_count % 10) * 0.2),
+                        }
+                        if not isCustomMode then EnforceBotBlackboard(ctrl, rec) end
+                        State.patched_controllers[cAddr] = rec
+                        State.patched_controller_count = State.patched_controller_count + 1
+                        -- Host-Only Bot Skin Variation (strictly bots only, match-persistent, zero combat scans!)
+                        BotSkins.AssignBot(ps, info.ps_addr, true, rec, Config.skins, false)
+                        if isCustomMode then
                             PauseBotStockBrain(rec)
-                        elseif pawnAddr ~= "" and (not rec.ab_cache or rec.ab_cache.fire == nil) then
-                            -- Retry ability cache once pawn ASC finishes granting loadout abilities
-                            EnsureBotAbilityCache(rec, pawnAddr)
+                            if pawnAddr ~= "" then EnsureBotAbilityCache(rec, pawnAddr) end
                         end
                     else
-                        if rec.stock_brain_paused then ResumeBotStockBrain(rec) end
-                        if pawnAddr ~= "" and pawnAddr ~= rec.last_pawn_addr then
-                            rec.last_pawn_addr = pawnAddr
-                            EnforceBotBlackboard(ctrl)
-                        elseif doPeriodicBBEnforce then
-                            EnforceBotBlackboard(ctrl)
+                        rec.ps = ps
+                        -- Retry up to 3x on spawn if loadout component wasn't populated at initial join
+                        BotSkins.AssignBot(ps, info.ps_addr, true, rec, Config.skins, false)
+                        if isCustomMode then
+                            if not rec.stock_brain_paused then PauseBotStockBrain(rec) end
+                            if pawnAddr ~= "" and pawnAddr ~= rec.last_pawn_addr then
+                                rec.last_pawn_addr = pawnAddr
+                                EnsureBotAbilityCache(rec, pawnAddr)
+                                -- Re-pause in case respawn re-triggered bStartAILogicOnPossess
+                                rec.stock_brain_paused = false
+                                Bench.paused_htn_count = math.max(0, Bench.paused_htn_count - 1)
+                                PauseBotStockBrain(rec)
+                            elseif pawnAddr ~= "" and (not rec.ab_cache or rec.ab_cache.fire == nil) then
+                                -- Retry ability cache once pawn ASC finishes granting loadout abilities
+                                EnsureBotAbilityCache(rec, pawnAddr)
+                            end
+                        else
+                            if rec.stock_brain_paused then ResumeBotStockBrain(rec) end
+                            if pawnAddr ~= "" and pawnAddr ~= rec.last_pawn_addr then
+                                rec.last_pawn_addr = pawnAddr
+                                EnforceBotBlackboard(ctrl, rec)
+                            elseif tTickStart >= (rec.next_bb_enforce_at or 0.0) then
+                                rec.next_bb_enforce_at = tTickStart + ((State.patched_controller_count >= 14) and 3.0 or 2.0)
+                                EnforceBotBlackboard(ctrl, rec)
+                            end
                         end
                     end
                 end
             end
         end
     end
+    for i = validCount + 1, #_reuseTickPlayers do
+        _reuseTickPlayers[i] = nil
+    end
 
-    -- Stream compact match snapshot to multithreaded C++ Director (hybrid & custom_cpp)
+    -- Merged BotRenamer: runs ONLY when an un-renamed bot is present (0 ms steady-state!)
+    if needsRename and Config.renamer and Config.renamer.enabled ~= false then
+        local entries = {}
+        for i = 1, validCount do
+            local te = _reuseTickPlayers[i]
+            local info = te.info
+            local rec = (info.is_bot and info.ctrl_addr) and State.patched_controllers[info.ctrl_addr] or nil
+            entries[#entries + 1] = {
+                ps = te.ps, ps_addr = info.ps_addr, ctrl = info.ctrl,
+                is_bot = info.is_bot, info = info, rec = rec,
+            }
+        end
+        BotRenamer.ApplyToEntries(entries, Config.renamer, false)
+    end
+
+    -- Merged BotChatter: pre-match/match-end bursts + human ChatBus replies every 500ms
+    -- (Combat kill/tactical chatter is event-driven directly from PollPlayerDeathEventO1 & orders!)
+    if doChatterTick then
+        State.last_chatter_tick_clock = tTickStart
+        BotChatter.Tick(gs, botPSList, Config.chatter)
+    end
+
+    -- Stream compact match snapshot to multithreaded C++ Director (auto-scales cadence in large lobbies!)
     if IsDirectorEnabled() and Director.map_loaded then
         local dCfg = Config.director or {}
-        local snapIntervalSec = Clamp((tonumber(dCfg.snapshot_interval_ms) or 125) / 1000.0, 0.08, 0.50)
+        local snapMs = isCustomMode and (tonumber(dCfg.snapshot_interval_ms) or 125)
+            or (tonumber(Config.hybrid_tick_ms) or tonumber(dCfg.snapshot_interval_ms) or 200)
+        local baseSnapSec = Clamp(snapMs / 1000.0, 0.08, 0.50)
+        local snapIntervalSec = baseSnapSec
+        if State.patched_controller_count >= 18 then
+            snapIntervalSec = math.max(baseSnapSec, 0.25)
+        elseif State.patched_controller_count >= 12 then
+            snapIntervalSec = math.max(baseSnapSec, 0.18)
+        end
         if (tTickStart - Director.last_snap_clock) >= snapIntervalSec then
             Director.last_snap_clock = tTickStart
-            EmitMatchSnapshotO1(snap, tTickStart)
+            EmitMatchSnapshotO1(_reuseTickPlayers, validCount, tTickStart)
         end
     end
 
@@ -3257,21 +4655,56 @@ local function RunTick()
     end
 end
 
+local function ComputeTargetPollMs()
+    if State.effective_brain_mode == "custom_cpp" then
+        return Clamp(math.floor(tonumber(Config.poll_interval_ms) or 125), 80, 500)
+    end
+    return Clamp(math.floor(tonumber(Config.hybrid_tick_ms) or 200), 80, 500)
+end
+
+EnsureTickLoop = function()
+    local targetMs = ComputeTargetPollMs()
+    if State.active_loop_handle ~= nil and State.active_loop_ms == targetMs then
+        return targetMs
+    end
+    if State.active_loop_handle ~= nil then
+        if type(State.active_loop_handle) == "table" and type(State.active_loop_handle.cancel) == "function" then
+            State.active_loop_handle:cancel()
+        elseif type(CancelDelayedAction) == "function" then
+            pcall(CancelDelayedAction, State.active_loop_handle)
+        end
+        State.active_loop_handle = nil
+    end
+    State.active_loop_gen = (State.active_loop_gen or 0) + 1
+    local myGen = State.active_loop_gen
+    State.active_loop_ms = targetMs
+    State.active_loop_handle = Core.LoopGameThread(targetMs, function()
+        if myGen ~= State.active_loop_gen then return true end
+        RunTick()
+        return false
+    end)
+    return targetMs
+end
+
 --------------------------------------------------------------------------------
--- 13. Startup
+-- 13. Startup (Lazy Host-Only DLL Start -> 0.0 ms Overhead on Non-Hosts!)
 --------------------------------------------------------------------------------
 
-Log("Initializing BetterBots Stage 3 (100% Host-Only Custom C++ Bot Engine + Hybrid Director)...")
+Log("Initializing BetterBots 2.0 (100% Host-Only Smarter Imitation AI, Active Portals & Bot Skins)...")
 ReloadConfig("startup")
-StartNativeDirector()
-RegisterConsoleCmds()
 
-local pollMs = Clamp(math.floor(tonumber(Config.poll_interval_ms) or 125), 80, 500)
-Core.LoopGameThread(pollMs, function()
-    RunTick()
-    return false
+local pollMs = EnsureTickLoop()
+Core.OnWorldTransition(MOD_NAME, function(info)
+    if info and not info.in_match and State.active_gs_addr ~= "" then
+        ClearMatchTransientState("world_transition")
+        State.active_gs_addr = ""
+        State.active_map_key = ""
+        State.active_map_raw_path = ""
+        State.active_mode_name = ""
+    end
 end)
 
-Log(string.format("BetterBots Stage 3 ready (brain_mode=%s, poll=%dms, losK=%d).",
-    tostring(State.effective_brain_mode), pollMs,
-    math.floor(tonumber(Config.custom_cpp and Config.custom_cpp.los_budget_per_tick) or 5)))
+Log(string.format("BetterBots 2.0 ready (brain_mode=%s, skill=%s, poll=%dms, skins=%s, playbook=%s | /bots, /reload BetterBots, /inspect BetterBots).",
+    tostring(State.effective_brain_mode), tostring(State.active_skill_preset), pollMs,
+    tostring(Config.skins and Config.skins.enabled ~= false),
+    tostring(Config.playbook and Config.playbook.enabled ~= false)))

@@ -1,7 +1,7 @@
 {
   "enabled": true,
-  "format": "Splitgate Reborn v2.0 - ({count} Mods Loaded)",
-  "format_singular": "Splitgate Reborn v2.0 - ({count} Mod Loaded)",
+  "format": "Splitgate Reborn v2.1 - ({count} Mods Loaded)",
+  "format_singular": "Splitgate Reborn v2.1 - ({count} Mod Loaded)",
   "hide_version_number": true,
   "home_tab_only": true,
   "hide_on_other_screens": true,

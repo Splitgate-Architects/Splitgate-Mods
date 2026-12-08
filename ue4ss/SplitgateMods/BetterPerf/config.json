@@ -1,0 +1,29 @@
+{
+  "enabled": true,
+  "preset": "off",
+  "save_preset_on_command": false,
+  "streaming_pool_mb": 0,
+  "reapply_delay_ms": 1500,
+  "debug_logging": false,
+  "postprocess": {
+    "enabled": "auto",
+    "disable_custom_lens_flare": true
+  },
+  "custom_maps": {
+    "enabled": false,
+    "protect_edit_mode": true,
+    "small_extent_max": 250,
+    "medium_extent_max": 600,
+    "min_lights_for_shadow_cap": 12,
+    "excess_light_max_draw_distance": 5000
+  },
+  "cosmetics": {
+    "enabled": "auto"
+  },
+  "bench": {
+    "default_seconds": 10,
+    "settle_seconds": 2.0,
+    "sample_interval_ms": 50
+  },
+  "cvar_overrides": {}
+}

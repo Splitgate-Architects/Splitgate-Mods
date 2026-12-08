@@ -7,7 +7,7 @@
 --     (configurable via `hide_on_other_screens` in config.json).
 --   - 100% O(1) pointer walk via LocalPlayer -> PC -> MyHUD -> SceneManager ->
 --     SceneRoot -> Layers -> Stacks -> Scenes (ZERO FindAllOf calls, 0% stutter!).
---   - Console commands: `modinfo_inspect`, `modinfo_reload`
+--   - Reborn Core: `/reload ModInfo` (`F10`) & `/inspect ModInfo`
 -- ============================================================================
 
 local MOD_NAME = "ModInfo"
@@ -72,6 +72,7 @@ local LastStateByAddr = {}
 local LoggedAddrRev = {}
 local LastSceneRootAddr = ""
 local LastShowState = nil
+local LastError = nil
 
 -- Cached O(1) SceneRoot references (eliminates full layer/stack/scene walk on every 500ms tick!)
 local CachedMI = {
@@ -86,6 +87,7 @@ local CachedMI = {
     benignByAddr = {},
     playTabByAddr = {},
     inGameHiddenDone = false,
+    inGameScanAttempts = 0,
 }
 
 -- ESlateVisibility enum values (UMG)
@@ -599,7 +601,7 @@ local function ApplyAll(reason, force)
         LastStateByAddr = {}
         LoggedAddrRev = {}
         CachedMI.inGameHiddenDone = false
-        Core.RunLuaGC(false)
+        CachedMI.inGameScanAttempts = 0
     end
 
     if LastShowState ~= isMainMenuHome then
@@ -614,8 +616,11 @@ local function ApplyAll(reason, force)
         end
     end
 
-    if not CachedMI.isFrontEnd and #blocks > 0 and not isMainMenuHome then
-        CachedMI.inGameHiddenDone = true
+    if not CachedMI.isFrontEnd and rootAddr ~= "" then
+        CachedMI.inGameScanAttempts = (CachedMI.inGameScanAttempts or 0) + 1
+        if (#blocks > 0 or CachedMI.inGameScanAttempts >= 3) and not isMainMenuHome then
+            CachedMI.inGameHiddenDone = true
+        end
     end
 
     if force and #blocks == 0 then
@@ -625,72 +630,84 @@ local function ApplyAll(reason, force)
 end
 
 --------------------------------------------------------------------------------
--- 4. Diagnostics & Console Commands
+-- 4. Reborn Core Inspect Snapshot (`/inspect ModInfo`)
 --------------------------------------------------------------------------------
 
-local function InspectModInfo()
+local function BuildInspectSnapshot()
     RefreshModCount()
-    local blocks, isMainMenuHome, _, diag = InspectLiveSceneHierarchy(true)
-    Log("--- ModInfo Inspect ---")
-    Log("  mods.txt path   : " .. tostring(DetectedModsTxtPath))
-    Log("  Active mods (" .. tostring(ActiveModCount) .. ") : " .. (#ActiveModNames > 0 and table.concat(ActiveModNames, ", ") or "<none>"))
-    Log("  Computed suffix : '" .. BuildSuffix() .. "'")
-    Log("  Hide version num: " .. tostring(Config.hide_version_number == true))
-    Log("  Show ModInfo now: " .. tostring(isMainMenuHome))
-    if diag then
-        Log("  HUD             : " .. tostring(diag.hud))
-        Log("  SceneRoot       : " .. tostring(diag.root))
-        Log("  ActiveTab       : " .. tostring(diag.tab))
-        Log("  Blockers        : " .. (#diag.blockers > 0 and table.concat(diag.blockers, ", ") or "<none>"))
-        for i, l in ipairs(diag.layers) do
-            Log(string.format("    [Scene %d] %s", i, l))
-        end
-    end
-    Log("  VersionText widgets found: " .. tostring(#blocks))
-    for i, tb in ipairs(blocks) do
+    local blocks, isMainMenuHome, rootAddr, diag = InspectLiveSceneHierarchy(true)
+    local widgets = {}
+    for _, tb in ipairs(blocks) do
         local txt = ReadTextBlockString(tb)
         local okV, vis = Core.SafeCall(tb, "GetVisibility")
-        Log(string.format("    [%d] text='%s' | vis=%s | path=%s", i, tostring(txt), okV and tostring(vis) or "?", Core.GetObjFullName(tb)))
+        widgets[#widgets + 1] = {
+            valid = Core.IsValidObj(tb),
+            text = tostring(txt),
+            visibility = okV and vis or nil,
+            path = Core.GetObjFullName(tb),
+        }
     end
-    Log("--- End Inspect ---")
+    return {
+        config = {
+            enabled = Config.enabled ~= false,
+            format = Config.format,
+            hide_version_number = Config.hide_version_number == true,
+            home_tab_only = Config.home_tab_only ~= false,
+            hide_on_other_screens = Config.hide_on_other_screens ~= false,
+            include_self = Config.include_self ~= false,
+            preserve_case = Config.preserve_case == true,
+        },
+        state = {
+            config_rev = ConfigRev,
+            mods_txt_path = DetectedModsTxtPath,
+            active_mod_count = ActiveModCount,
+            active_mods = ActiveModNames,
+            computed_suffix = BuildSuffix(),
+            show_modinfo_now = isMainMenuHome == true,
+            scene_root_addr = rootAddr,
+            active_tab = diag and diag.tab or nil,
+            blockers = diag and diag.blockers or {},
+            watermark_widgets = widgets,
+        },
+        last_error = LastError,
+    }
 end
 
 --------------------------------------------------------------------------------
--- 5. Initialization & Zero-Scan GameThread Loop
+-- 5. Initialization, Reborn Core Registration & Zero-Scan GameThread Loop
 --------------------------------------------------------------------------------
 
 LoadConfig()
 
+Core.RegisterReload(MOD_NAME, function(reason)
+    LoadConfig()
+    local n = ApplyAll("reload:" .. tostring(reason or "reload"), true)
+    return string.format("%d mods, suffix='%s' (%d updated)", ActiveModCount, BuildSuffix(), tonumber(n) or 0)
+end)
+
+Core.RegisterInspect(MOD_NAME, function()
+    return BuildInspectSnapshot()
+end)
+
 local function RunPoll()
     local ok, err = pcall(ApplyAll, "poll", false)
-    if not ok then Log("ERROR in poll: " .. tostring(err)) end
+    if not ok then
+        LastError = "Poll error: " .. tostring(err)
+        Log("ERROR in poll: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
+    end
     return false
 end
-
-pcall(function()
-    RegisterConsoleCommandHandler("modinfo_inspect", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(InspectModInfo)
-            if not ok then Log("ERROR in modinfo_inspect: " .. tostring(err)) end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("modinfo_reload", function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(function()
-                LoadConfig()
-                ApplyAll("console reload", true)
-            end)
-            if not ok then Log("ERROR in modinfo_reload: " .. tostring(err)) end
-        end)
-        return true
-    end)
-end)
 
 local interval = math.max(250, tonumber(Config.poll_interval_ms) or 500)
 Core.LoopGameThread(interval, RunPoll)
 
-Log(string.format("Ready (%d active mods from '%s', suffix='%s', O(1) SceneManager mode, commands='modinfo_inspect'/'modinfo_reload').",
+Core.RecordEvent(MOD_NAME, "Initialized", {
+    active_mod_count = ActiveModCount,
+    suffix = BuildSuffix(),
+})
+
+Log(string.format("Ready (%d active mods from '%s', suffix='%s', O(1) SceneManager mode | /reload ModInfo, /inspect ModInfo).",
     ActiveModCount,
     tostring(DetectedModsTxtPath),
     BuildSuffix()

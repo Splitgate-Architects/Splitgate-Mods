@@ -1,7 +1,5 @@
 {
   "enabled": true,
   "budget_limit": 10000,
-  "enable_reload_hotkey": true,
-  "reload_hotkey": "F7",
   "debug_logging": false
 }

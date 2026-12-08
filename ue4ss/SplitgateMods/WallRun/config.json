@@ -4,8 +4,6 @@
   "enable_wall_jump": true,
   "block_jetpack_recharge_on_wall": true,
   "wall_test_time": 0,
-  "enable_reload_hotkey": true,
-  "reload_hotkey": "F5",
   "enable_toggle_hotkey": false,
   "toggle_hotkey": "",
   "visuals_and_audio": {

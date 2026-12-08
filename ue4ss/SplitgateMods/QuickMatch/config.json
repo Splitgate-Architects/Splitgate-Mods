@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "region_priority": "auto",
+  "in_progress_bonus": 2,
+  "fallback_mode": "popup",
+  "search_timeout_sec": 8,
+  "debug": false
+}

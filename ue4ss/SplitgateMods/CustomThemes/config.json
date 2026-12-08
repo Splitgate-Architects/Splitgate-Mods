@@ -1,0 +1,7 @@
+{
+  "active_theme": "default",
+  "debug_logging": false,
+  "enabled": false,
+  "lab_dark_mode": true,
+  "poll_interval_ms": 250
+}

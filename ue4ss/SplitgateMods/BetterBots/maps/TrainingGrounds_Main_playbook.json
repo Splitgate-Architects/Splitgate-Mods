@@ -1,0 +1,15 @@
+{
+  "hotspots": {},
+  "map_name": "TrainingGrounds_Main",
+  "portal_pairs": [
+    {
+      "entry": 5,
+      "exit": 6,
+      "kills": 0,
+      "score": 0.4,
+      "traversals": 0,
+      "uses": 1
+    }
+  ],
+  "version": 1
+}

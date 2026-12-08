@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "unlock_builder_tools": true,
+  "unlock_movement": true,
+  "unlock_build_bounds": true,
+  "unlock_save_official": true,
+  "unlock_canvas_picker": false,
+  "default_bounds_extent": 25600,
+  "debug_logging": false
+}

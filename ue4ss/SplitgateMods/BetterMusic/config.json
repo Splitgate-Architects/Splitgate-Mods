@@ -1,9 +1,8 @@
 {
   "active_packs": [
-    "all"
+    "Rocket League x Monstercat Vol. 1"
   ],
-  "chat_command_prefix": "!",
-  "cycle_pack_hotkey": "F6",
+  "cycle_pack_hotkey": "F2",
   "debug_logging": false,
   "enable_hotkeys": true,
   "enabled": true,
@@ -16,15 +15,15 @@
   "menu_volume": 0.4,
   "mode": "modern",
   "mute_vanilla_music": true,
+  "pause_hotkey": "F3",
   "pause_instead_of_stop_in_classic": true,
   "play_during_loading": true,
   "play_featured_track_first": false,
   "poll_interval_ms": 350,
-  "reload_hotkey": "F8",
   "show_ingame_track_toast": true,
   "show_now_playing_hud": true,
   "shuffle": true,
-  "skip_hotkey": "N",
+  "skip_hotkey": "F1",
   "switch_track_on_match_start": true,
   "sync_master_volume": true,
   "vanilla_mute_method": "both"

@@ -1,0 +1,474 @@
+{
+  "schema_version": 2,
+  "name": "Splitgate 2 Default (Full Screen Template)",
+  "author": "1047 Games / CustomThemes Template",
+  "description": "Complete Schema v2 reference template organized by screen. Every screen is self-contained: set any value to #RRGGBB, #RRGGBBAA, '@palette_var', 'auto' (text contrast), or false (keep vanilla). Set an entire screen to false (or enabled: false) for 0ms vanilla pass-through.",
+
+  "palette": {
+    "background": "#17113C",
+    "background_translucent": "#17113C66",
+    "surface": "#393939",
+    "accent": "#3A70EF",
+    "highlight": "#73E6FF",
+    "secondary": "#A5EFFF",
+    "cta": "#FFC200",
+    "border": "#E5FBFF",
+    "muted_border": "#9AA3AB",
+    "text": "#ECEFF4",
+    "icon": "#D8DCE8"
+  },
+
+  "screens": {
+    "navigation": {
+      "enabled": true,
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "frame": {
+        "vignette": "#0000004D",
+        "side_text": false
+      },
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB"
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "home": {
+      "enabled": true,
+      "play_button": {
+        "bg_1": "#3A70EF",
+        "bg_2": "#17113C",
+        "bg_3": "#3A70EF",
+        "brand_1": "#A5EFFF",
+        "brand_2": "#A5EFFF",
+        "brand_3": "#3A70EF",
+        "circle_glow": "#464BB4",
+        "line": false,
+        "outline": false,
+        "outer_outline_1": false,
+        "outer_outline_2": false
+      },
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "card_gradient_1": "#5567EF",
+        "card_gradient_2": "#8AE6FF",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "lobby": {
+      "enabled": true,
+      "backdrop": {
+        "background": "#1E3957",
+        "gradient_top": "#143294",
+        "gradient_bottom": "#151B3B",
+        "corner_glow": false,
+        "corner_glow_tint": false,
+        "corner_glow_secondary": false
+      },
+      "play_button": {
+        "bg_1": "#464BB4",
+        "bg_2": "#000000",
+        "bg_3": "#1B2636",
+        "brand_1": "#7DBDFF",
+        "brand_2": "#6AC4FF",
+        "brand_3": "#464BB4",
+        "circle_glow": "#464BB4",
+        "line": false,
+        "outline": false,
+        "outer_outline_1": false,
+        "outer_outline_2": false
+      },
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "card_gradient_1": "#5567EF",
+        "card_gradient_2": "#8AE6FF",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "inputs": {
+        "background": false,
+        "text": false,
+        "icon": false
+      },
+      "sliders": {
+        "background": "#17113C",
+        "fill": "#3A70EF"
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200",
+        "ffa": "#73E6FF"
+      }
+    },
+
+    "weapons": {
+      "enabled": true,
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "card_gradient_1": "#5567EF",
+        "card_gradient_2": "#8AE6FF",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "progress_bars": {
+        "background": "#17113C",
+        "fill": "#3A70EF",
+        "brand_1": "#3A70EF",
+        "brand_2": "#73E6FF",
+        "brand_3": "#73E6FF"
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "locker": {
+      "enabled": true,
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "card_gradient_1": "#5567EF",
+        "card_gradient_2": "#8AE6FF",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "career": {
+      "enabled": true,
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "card_gradient_1": "#5567EF",
+        "card_gradient_2": "#8AE6FF",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "progress_bars": {
+        "background": "#17113C",
+        "fill": "#3A70EF",
+        "brand_1": "#3A70EF",
+        "brand_2": "#73E6FF",
+        "brand_3": "#73E6FF"
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "settings": {
+      "enabled": true,
+      "backdrop": {
+        "background": "#1E3957",
+        "gradient_top": "#143294",
+        "gradient_bottom": "#151B3B",
+        "corner_glow": "#F1F1F1",
+        "corner_glow_tint": "#17113C",
+        "corner_glow_secondary": false
+      },
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "inputs": {
+        "background": false,
+        "text": false,
+        "icon": false
+      },
+      "sliders": {
+        "background": "#17113C",
+        "fill": "#3A70EF"
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "social": {
+      "enabled": true,
+      "panels": {
+        "background": "#17113C",
+        "background_translucent": "#17113C66",
+        "surface": "#393939",
+        "border": "#E5FBFF",
+        "muted_border": "#9AA3AB",
+        "title_text": false
+      },
+      "buttons": {
+        "primary": "#6992FF",
+        "secondary": "#86E9FF",
+        "outline": "#A5EFFF",
+        "secondary_outline": "#A5EFFF",
+        "obliques": "#84FFDA",
+        "pattern": "#73E6FF",
+        "text": false,
+        "icon": false
+      },
+      "hover": {
+        "outline": "#A5EFFF",
+        "pattern": false
+      },
+      "tabs": {
+        "active_background": "#73E6FF",
+        "inactive_background": "#393939",
+        "text": false
+      },
+      "inputs": {
+        "background": false,
+        "text": false,
+        "icon": false
+      },
+      "accents": {
+        "primary": "#3A70EF",
+        "secondary": "#A5EFFF",
+        "secondary_blue": "#73E6FF",
+        "cta": "#FFC200"
+      }
+    },
+
+    "lab": {
+      "enabled": true,
+      "panels": {
+        "background": "#12141A",
+        "header": "#1A1D26",
+        "border": "#4A5268",
+        "title_text": "#ECEFF4",
+        "gradient_top": "#4D88FF",
+        "gradient_bottom": "#3A70EF"
+      },
+      "buttons": {
+        "background": "#1A1D26",
+        "active": "#3A70EF",
+        "text": "#ECEFF4",
+        "icon": "#D8DCE8",
+        "active_icon": "#FFFFFF",
+        "gradient_1": "#5567EF",
+        "gradient_2": "#8AE6FF"
+      },
+      "tabs": {
+        "background": false,
+        "text": false
+      },
+      "inputs": {
+        "background": "#14161F",
+        "text": "#ECEFF4",
+        "icon": "#9AA3AB"
+      },
+      "lists": {
+        "text": "#ECEFF4",
+        "icon": "#D8DCE8",
+        "selected_background": "#4D88FF59",
+        "selected_border": "#4D88FF",
+        "tile_label_background": "#1A1D26",
+        "tile_label_text": "#ECEFF4"
+      },
+      "budget": {
+        "background": "#12141A",
+        "bar_background": "#14161F",
+        "bar_fill": "#3A70EF",
+        "bar_tip": "#D9D9D9",
+        "title_text": "#ECEFF4",
+        "value_text": false
+      }
+    }
+  },
+
+  "advanced": {
+    "protected_tags": [
+      "UI.Color.Menu.White",
+      "UI.Color.TeamAlly",
+      "UI.Color.TeamEnemy",
+      "UI.Color.HUD.Teammates.1",
+      "UI.Color.HUD.Teammates.2",
+      "UI.Color.HUD.Teammates.3",
+      "UI.Color.HUD.Teammates.4",
+      "UI.Color.Common.DangerRed",
+      "UI.Color.Common.DangerOrange",
+      "UI.Color.Menu.PingGreen",
+      "UI.Color.Menu.PingOrange",
+      "UI.Color.Menu.PingRed"
+    ]
+  }
+}

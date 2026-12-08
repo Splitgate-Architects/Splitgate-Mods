@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "map_name": "FlatEarth_Main",
+  "raw_map_path": "/MAP_Creative_FlatEarth/FlatEarth_Main",
+  "centroid": [0.00, 0.00, 0.00],
+  "median_z": 0.00,
+  "map_radius": 2500.00,
+  "peek_walls": [],
+  "objective_walls": [],
+  "escape_walls": [],
+  "spawns": [[2900.00, -650.00, 180.00, 0], [2900.00, -500.00, 180.00, 0], [2900.00, 800.00, 180.00, 0], [2900.00, 650.00, 180.00, 0], [-2900.00, -500.00, 180.00, 0], [-2350.00, 0.00, 180.00, 0], [3000.00, -5000.00, 2000.00, -1], [5000.00, -3000.00, 2000.00, -1], [5000.00, 0.00, 2000.00, -1], [5000.00, 3000.00, 2000.00, -1], [3000.00, 5000.00, 2000.00, -1], [0.00, 5000.00, 2000.00, -1]],
+  "objectives": [{"p":[3400.00,0.00,100.00],"l":"BP_SplitballCaptureZone_Circular_Team_MapCreator_EditMode_C"}, {"p":[-3400.00,0.00,100.00],"l":"BP_SplitballCaptureZone_Circular_Team_MapCreator_EditMode_C"}, {"p":[0.00,0.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Koth_EditMode_C"}, {"p":[0.00,-2000.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Hotzone_Neutral_EditMode_C"}, {"p":[0.00,2000.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Hotzone_Neutral_EditMode_C"}, {"p":[-2600.00,0.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Hotzone_Alpha_EditMode_C"}, {"p":[0.00,0.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Domination_Neutral_EditMode_C"}, {"p":[1800.00,0.00,100.00],"l":"BP_PortalWarsCapturePoint_MapCreator_Domination_Bravo_EditMode_C"}],
+  "walls": [
+  ]
+}

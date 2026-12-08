@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "map_name": "Containment_Main",
+  "raw_map_path": "/MAP_Containment/Containment_Main",
+  "centroid": [752.50, 960.00, 1106.88],
+  "median_z": 1080.00,
+  "map_radius": 4088.79,
+  "peek_walls": [2, 4, 1, 0, 6],
+  "objective_walls": [1, 6],
+  "escape_walls": [6, 1, 4, 2, 3, 0, 7, 5],
+  "spawns": [[-2800.00, 3200.00, 1080.00, 0], [-3000.00, 3200.00, 1080.00, 0], [-3200.00, 2550.00, 1080.00, 0], [-3200.00, 2750.00, 1080.00, 0], [3200.00, -2750.00, 1080.00, 0], [-1850.00, -700.00, 580.00, 0], [1650.00, 500.00, 580.00, 0], [1650.00, 700.00, 580.00, 0], [-1200.00, 2600.00, 1080.00, 0], [-2200.00, 3200.00, 1080.00, 0], [-2950.00, 1850.00, 1592.10, 0], [2250.00, 1900.00, 1092.10, 0], [1000.00, -2500.00, 1080.00, 0], [1200.00, -2600.00, 1080.00, 0], [2950.00, -1850.00, 1592.10, 0], [950.00, -2850.00, 1092.10, 0], [-10.00, -3030.00, 1080.00, 0]],
+  "objectives": [{"p":[-300.00,-2050.00,1000.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[-2400.00,2700.00,1000.00],"l":"BP_PortalWarsCapturePoint_Base_C"}, {"p":[1050.00,-2400.00,1000.00],"l":"BP_BombSpawner_Team_C"}],
+  "walls": [
+    {"id":0,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_81","p":[260.00,3000.00,1000.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.32,"os":0.00,"es":2.06,"flank":[6,4,3,2,7],"short":[1,4,6,3]},
+    {"id":1,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_80","p":[-260.00,-3000.00,1000.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.82,"os":3.27,"es":4.00,"flank":[5,2,7,3,4],"short":[6,0,7,3]},
+    {"id":2,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_79","p":[-600.00,1460.00,1500.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":420.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":6.03,"os":0.60,"es":2.66,"flank":[3,4,1,7,6],"short":[1,4,3,6]},
+    {"id":3,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_68","p":[3000.00,560.00,1015.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":-65.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.55,"os":0.00,"es":2.24,"flank":[6,2,1,0,5],"short":[6,1,2,0]},
+    {"id":4,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_67","p":[3260.00,-300.00,1000.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":4.66,"os":0.00,"es":2.75,"flank":[2,1,0,5,7],"short":[6,1,2,0]},
+    {"id":5,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_66","p":[860.00,1200.00,1000.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.18,"os":0.00,"es":0.28,"flank":[1,6,2,4,3],"short":[1,6,4,3]},
+    {"id":6,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_65","p":[-2300.00,2700.00,1340.00],"n":[-0.00,0.00,1.00],"e":[100.00,100.00,120.00],"hz":260.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":3.09,"os":2.62,"es":4.64,"flank":[3,7,5,2,0],"short":[1,4,3,7]},
+    {"id":7,"path":"/MAP_Containment/Containment_Main.Containment_Main:PersistentLevel.BP_PortalWall_V5_C_37","p":[1800.00,2060.00,1000.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.97,"os":0.00,"es":1.49,"flank":[1,2,6,4,3],"short":[1,6,2,4]}
+  ]
+}

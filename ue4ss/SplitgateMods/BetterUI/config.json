@@ -4,7 +4,6 @@
   "career_keep_stats_tile": true,
   "career_stats_third_tab": "takedown",
   "career_tab_label": "CAREER",
-  "chat_command_prefix": "!",
   "debug_logging": false,
   "enabled": true,
   "hide_newsfeed": true,

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "map_name": "TrainingGrounds_Main",
+  "raw_map_path": "/MAP_Training/TrainingGrounds_Main",
+  "centroid": [-800.51, -2509.51, 139.29],
+  "median_z": -220.00,
+  "map_radius": 4032.78,
+  "peek_walls": [10, 7, 5, 3, 9, 11, 13, 8, 1, 15, 12],
+  "objective_walls": [10, 15, 2, 3, 5, 12, 7, 1, 11, 13, 14, 9],
+  "escape_walls": [11, 9, 7, 8, 1, 6, 13, 3, 0, 4, 5, 10, 12, 15, 2, 14],
+  "spawns": [[400.00, -5600.00, -420.00, 0], [150.00, -5600.00, -420.00, 0], [-150.00, -5600.00, -420.00, 0], [-400.00, -5600.00, -420.00, 0], [-400.00, -2000.00, -220.00, 0], [400.00, -2200.00, -220.00, 0], [150.00, -2200.00, -220.00, 0], [-150.00, -2200.00, -220.00, 0]],
+  "objectives": [],
+  "walls": [
+    {"id":0,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_56","p":[-410.00,925.00,-300.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.17,"os":0.54,"es":3.46,"flank":[3,10,7,5,8],"short":[1,11,3,13]},
+    {"id":1,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_55","p":[0.00,-6410.00,-500.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":-280.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.73,"os":2.16,"es":4.00,"flank":[15,10,7,14,3],"short":[4,0,12,6]},
+    {"id":2,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_54","p":[807.20,-2407.20,-300.00],"n":[-0.71,0.71,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":2.80,"os":2.83,"es":1.66,"flank":[10,7,3,14,13],"short":[11,10,12,7]},
+    {"id":3,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_53","p":[-2100.00,-4410.00,500.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":720.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":10.46,"os":2.82,"es":3.51,"flank":[15,5,2,10,12],"short":[6,4,0,15]},
+    {"id":4,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_52","p":[-490.00,925.00,-300.00],"n":[-1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.35,"os":0.72,"es":3.45,"flank":[3,13,10,7,5],"short":[1,11,3,9]},
+    {"id":5,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_50","p":[0.00,-890.00,1500.00],"n":[0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":1720.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":10.73,"os":2.66,"es":3.44,"flank":[3,10,13,7,11],"short":[1,11,3,13]},
+    {"id":6,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_46","p":[490.00,925.00,-300.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.17,"os":0.42,"es":3.67,"flank":[10,7,5,9,14],"short":[11,1,3,13]},
+    {"id":7,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_45","p":[-2875.30,-2700.00,1128.60],"n":[0.89,-0.00,0.45],"e":[100.00,100.00,120.00],"hz":1348.60,"ds":false,"ln":true,"ai":true,"hg":true,"ps":10.96,"os":2.41,"es":4.29,"flank":[2,15,5,9,8],"short":[9,1,2,15]},
+    {"id":8,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_18","p":[1500.00,-4390.00,0.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":220.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":4.54,"os":0.82,"es":4.15,"flank":[10,7,14,5,12],"short":[12,10,7,4]},
+    {"id":9,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_17","p":[2100.00,-4410.00,500.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":720.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":9.92,"os":1.63,"es":4.66,"flank":[10,7,14,3,5],"short":[12,10,7,4]},
+    {"id":10,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_15","p":[-2810.00,-2700.00,500.00],"n":[1.00,-0.00,0.00],"e":[100.00,100.00,120.00],"hz":720.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":11.69,"os":3.30,"es":3.23,"flank":[2,15,5,9,8],"short":[9,1,2,6]},
+    {"id":11,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_13","p":[-2500.00,-5910.00,700.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":920.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":9.27,"os":2.10,"es":5.01,"flank":[15,5,2,10,7],"short":[6,4,0,15]},
+    {"id":12,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_12","p":[-3010.00,-900.00,-300.00],"n":[1.00,0.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.57,"os":2.54,"es":2.75,"flank":[2,3,5,8,13],"short":[1,9,11,8]},
+    {"id":13,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_11","p":[-1810.00,-4700.00,0.00],"n":[1.00,-0.00,0.00],"e":[100.00,100.00,120.00],"hz":220.00,"ds":false,"ln":false,"ai":true,"hg":true,"ps":7.18,"os":1.97,"es":3.60,"flank":[5,15,2,10,7],"short":[6,4,0,15]},
+    {"id":14,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_10","p":[-1700.00,-2210.00,-300.00],"n":[-0.00,1.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":0.17,"os":1.91,"es":1.04,"flank":[2,5,9,8,3],"short":[1,9,11,8]},
+    {"id":15,"path":"/MAP_Training/TrainingGrounds_Main.TrainingGrounds_Main:PersistentLevel.BP_PortalWall_V5_C_1","p":[0.00,-890.00,-300.00],"n":[-0.00,-1.00,0.00],"e":[100.00,100.00,120.00],"hz":-80.00,"ds":false,"ln":false,"ai":true,"hg":false,"ps":3.71,"os":3.19,"es":1.84,"flank":[3,10,13,7,11],"short":[11,1,3,13]}
+  ]
+}

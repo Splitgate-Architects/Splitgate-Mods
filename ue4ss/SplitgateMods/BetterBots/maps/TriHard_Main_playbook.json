@@ -1,0 +1,25 @@
+{
+  "hotspots": [
+    {
+      "aim_x": -0.907,
+      "aim_y": -0.421,
+      "kills": 1,
+      "score": 1.25,
+      "x": 0.0,
+      "y": 250.0,
+      "z": 1250.0
+    }
+  ],
+  "map_name": "TriHard_Main",
+  "portal_pairs": [
+    {
+      "entry": 9,
+      "exit": 1,
+      "kills": 0,
+      "score": 1.79,
+      "traversals": 1,
+      "uses": 2
+    }
+  ],
+  "version": 1
+}

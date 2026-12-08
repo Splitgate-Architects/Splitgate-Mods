@@ -16,9 +16,8 @@
 --        * 3P Character Mesh body lean away from the wall
 --        * Rhythmic Wwise 1P wall footsteps + WallJump1PSound via AkComponent
 --   3) Optional O(1) `WallRunInfo` / `JumpInfo` physics multipliers.
---   4) Console commands: `wallrun_status`, `wallrun_inspect`, `wallrun_reload`,
---      `wallrun_on`, `wallrun_off`, `wallrun_toggle`, `walljump_on`,
---      `walljump_off`, `walljump_toggle`, `wallrun_fx_toggle`.
+--   4) Reborn Core: `/wallrun [on|off|toggle|status|fx|jetpack]`,
+--      `/walljump [on|off|toggle]`, `/reload WallRun` (`F10`), `/inspect WallRun`.
 -- ============================================================================
 
 local MOD_NAME = "WallRun"
@@ -73,9 +72,7 @@ local FALLBACK_CONFIG = {
     block_jetpack_recharge_on_wall = true,
     -- Optional override for `1047.char.WallTestTime` (seconds; 0 = keep vanilla 0.10)
     wall_test_time = 0,
-    -- Hotkeys (F5 is unused across SplitgateMods)
-    enable_reload_hotkey = true,
-    reload_hotkey = "F5",
+    -- Optional toggle hotkey (reload handled by universal F10 / /reload WallRun)
     enable_toggle_hotkey = false,
     toggle_hotkey = "",
     -- Procedural 1P/3P WallRun visuals & audio tricks (strictly O(1), 0 FindAllOf)
@@ -143,7 +140,7 @@ local Native = {
 
 -- O(1) cached references & smoothing state for procedural WallRun visuals/audio
 local Fx = {
-    pawn_addr = "",
+    pawn_addr = 0,
     fpp_root = nil,
     fpp_root_base_rot = nil,
     fpp_root_base_loc = nil,
@@ -175,6 +172,19 @@ local Fx = {
 
 local function LoadConfig()
     Config = Core.LoadJsonConfig(MOD_DIR .. "config.json", FALLBACK_CONFIG, Log)
+    local migrated = false
+    if Config.enable_reload_hotkey ~= nil then
+        Config.enable_reload_hotkey = nil
+        migrated = true
+    end
+    if Config.reload_hotkey ~= nil then
+        Config.reload_hotkey = nil
+        migrated = true
+    end
+    if migrated then
+        Core.WriteJsonFile(MOD_DIR .. "config.json", Config)
+        Log("Removed legacy reload_hotkey from WallRun/config.json (handled by F10 / /reload).")
+    end
     RuntimeState.wall_run = (Config.enabled ~= false) and (Config.enable_wall_run ~= false)
     RuntimeState.wall_jump = (Config.enabled ~= false) and (Config.enable_wall_jump ~= false)
     RuntimeState.block_wall_jetpack = (Config.enabled ~= false) and (Config.block_jetpack_recharge_on_wall ~= false)
@@ -326,30 +336,55 @@ local function ReadVectorTable(obj, propName)
     return nil
 end
 
+local _EMPTY_HIT = {}
+local _SCRATCH_ROT = { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 }
+local _SCRATCH_LOC = { X = 0.0, Y = 0.0, Z = 0.0 }
+
+local function _writeRelRot(comp, rot)
+    local r = comp.RelativeRotation
+    r.Pitch = rot.Pitch
+    r.Yaw = rot.Yaw
+    r.Roll = rot.Roll
+end
+
+local function _writeRelLoc(comp, loc)
+    local l = comp.RelativeLocation
+    l.X = loc.X
+    l.Y = loc.Y
+    l.Z = loc.Z
+end
+
+local function _readTArrayAt(arr, idx)
+    return arr[idx]
+end
+
+local function _readWallRunIdleState(pc)
+    local pawn = pc.AcknowledgedPawn
+    if not (pawn and pawn:IsValid()) then
+        pawn = pc.Pawn
+    end
+    if not (pawn and pawn:IsValid()) then
+        return nil, false, false
+    end
+    local wr = pawn.bIsWallRunning
+    local wj = pawn.bWallJumped
+    return pawn, (wr == true or (type(wr) == "number" and wr ~= 0)), (wj == true or (type(wj) == "number" and wj ~= 0))
+end
+
 local function SetSceneCompRelRot(comp, rot)
     if not Core.IsValidObj(comp) or type(rot) ~= "table" then return false end
-    local ok = Core.SafeCall(comp, "K2_SetRelativeRotation", rot, false, {}, false)
+    local ok = Core.SafeCall(comp, "K2_SetRelativeRotation", rot, false, _EMPTY_HIT, false)
     if not ok then
-        ok = pcall(function()
-            local r = comp.RelativeRotation
-            r.Pitch = rot.Pitch
-            r.Yaw = rot.Yaw
-            r.Roll = rot.Roll
-        end)
+        ok = pcall(_writeRelRot, comp, rot)
     end
     return ok == true
 end
 
 local function SetSceneCompRelLoc(comp, loc)
     if not Core.IsValidObj(comp) or type(loc) ~= "table" then return false end
-    local ok = Core.SafeCall(comp, "K2_SetRelativeLocation", loc, false, {}, false)
+    local ok = Core.SafeCall(comp, "K2_SetRelativeLocation", loc, false, _EMPTY_HIT, false)
     if not ok then
-        ok = pcall(function()
-            local l = comp.RelativeLocation
-            l.X = loc.X
-            l.Y = loc.Y
-            l.Z = loc.Z
-        end)
+        ok = pcall(_writeRelLoc, comp, loc)
     end
     return ok == true
 end
@@ -362,7 +397,10 @@ local function RestoreFxBaselines(pc)
             local p = Core.SafeGet(rot, "Pitch")
             local y = Core.SafeGet(rot, "Yaw")
             if type(p) == "number" and type(y) == "number" then
-                Core.SafeCall(pc, "SetControlRotation", { Pitch = p, Yaw = y, Roll = 0.0 })
+                _SCRATCH_ROT.Pitch = p
+                _SCRATCH_ROT.Yaw = y
+                _SCRATCH_ROT.Roll = 0.0
+                Core.SafeCall(pc, "SetControlRotation", _SCRATCH_ROT)
             end
         end
         Fx.was_applying_roll = false
@@ -401,7 +439,7 @@ end
 
 local function ResetFxPawnCache(pc)
     RestoreFxBaselines(pc)
-    Fx.pawn_addr = ""
+    Fx.pawn_addr = 0
     Fx.fpp_root = nil
     Fx.fpp_root_base_rot = nil
     Fx.fpp_root_base_loc = nil
@@ -421,7 +459,7 @@ local function ResetFxPawnCache(pc)
 end
 
 local function BindFxPawnO1(pawn, pc)
-    local addr = Core.GetAddressKey(pawn)
+    local addr = Core.GetAddress(pawn)
     if addr == Fx.pawn_addr then return end
 
     ResetFxPawnCache(pc)
@@ -494,10 +532,11 @@ local function GetActiveCameraModeO1(pawn)
     if stackStruct == nil then return nil end
     local arr = Core.SafeGet(stackStruct, "CameraModeStack")
     if arr == nil then return nil end
-    local snap = Core.SnapshotTArray(arr)
-    for i = #snap, 1, -1 do
-        if Core.IsValidObj(snap[i]) then
-            return snap[i]
+    local n = Core.GetArrayNum(arr)
+    for i = n, 1, -1 do
+        local okM, m = pcall(_readTArrayAt, arr, i)
+        if okM and Core.IsValidObj(m) then
+            return m
         end
     end
     return nil
@@ -505,7 +544,7 @@ end
 
 local function EnsureCameraModeTracked(mode)
     if not Core.IsValidObj(mode) then return nil end
-    local addr = Core.GetAddressKey(mode)
+    local addr = Core.GetAddress(mode)
     local rec = Fx.cam_modes_base[addr]
     if rec and Core.IsValidObj(rec.mode) then return rec end
 
@@ -528,41 +567,43 @@ local function EnsureCameraModeTracked(mode)
 end
 
 local function ReadProxyWallInfo(animInst)
-    if not Core.IsValidObj(animInst) then return nil, nil, nil end
+    if not Core.IsValidObj(animInst) then return nil, nil, nil, false end
     local proxy = Core.SafeGet(animInst, "Proxy")
-    if proxy == nil then return nil, nil, nil end
+    if proxy == nil then return nil, nil, nil, false end
     local isZooming = IsTruthyFlag(Core.SafeGet(proxy, "bIsZooming")) or IsTruthyFlag(Core.SafeGet(proxy, "bIsScoping"))
     local wallAngle = Core.SafeGet(proxy, "WallAngle")
     local hit = Core.SafeGet(proxy, "WallHit")
-    local normal = nil
+    local outNx, outNy = nil, nil
     if hit ~= nil then
         local n = Core.SafeGet(hit, "ImpactNormal") or Core.SafeGet(hit, "Normal")
         if n ~= nil then
             local nx = Core.SafeGet(n, "X")
             local ny = Core.SafeGet(n, "Y")
             if type(nx) == "number" and type(ny) == "number" and (nx * nx + ny * ny) > 0.01 then
-                normal = { X = nx, Y = ny }
+                outNx, outNy = nx, ny
             end
         end
     end
-    return normal, wallAngle, isZooming
+    return outNx, outNy, wallAngle, isZooming
 end
 
 local function DetectWallSideO1(pawn, yawDeg)
-    local normal, wallAngle, isZooming = ReadProxyWallInfo(Fx.fpp_anim)
-    if not normal then
-        local n2, a2, z2 = ReadProxyWallInfo(Fx.tpp_anim)
-        if n2 then normal = n2 end
+    local nx, ny, wallAngle, isZooming = ReadProxyWallInfo(Fx.fpp_anim)
+    if not nx then
+        local nx2, ny2, a2, z2 = ReadProxyWallInfo(Fx.tpp_anim)
+        if nx2 then
+            nx, ny = nx2, ny2
+        end
         if not wallAngle and a2 then wallAngle = a2 end
         isZooming = isZooming or z2
     end
 
-    if normal and type(yawDeg) == "number" then
+    if nx and ny and type(yawDeg) == "number" then
         local rad = math.rad(yawDeg)
         -- UE left-handed Z-up: Forward=(cos, sin, 0), Right=(-sin, cos, 0)
         local rx = -math.sin(rad)
         local ry = math.cos(rad)
-        local dot = normal.X * rx + normal.Y * ry
+        local dot = nx * rx + ny * ry
         -- Wall on LEFT -> outward normal points RIGHT (+Right) -> dot > 0 -> roll + (away from left wall)
         -- Wall on RIGHT -> outward normal points LEFT (-Right) -> dot < 0 -> roll - (away from right wall)
         if dot > 0.05 then
@@ -600,21 +641,18 @@ local function TickWallRunFeelO1()
 
     local pc = Core.GetLocalPlayerController()
     if not Core.IsValidObj(pc) then
-        if #Fx.pawn_addr > 0 then ResetFxPawnCache(nil) end
+        if Fx.pawn_addr ~= 0 then ResetFxPawnCache(nil) end
         Fx.no_pawn_until = now + 0.20
         return false
     end
 
-    local pawn = Core.SafeGet(pc, "AcknowledgedPawn") or Core.SafeGet(pc, "Pawn")
-    if not Core.IsValidObj(pawn) then
-        if #Fx.pawn_addr > 0 then ResetFxPawnCache(pc) end
+    local okIdle, pawn, isWallRunning, isWallJumped = pcall(_readWallRunIdleState, pc)
+    if not okIdle or not pawn then
+        if Fx.pawn_addr ~= 0 then ResetFxPawnCache(pc) end
         Fx.no_pawn_until = now + 0.20
         return false
     end
     Fx.no_pawn_until = nil
-
-    local isWallRunning = IsTruthyFlag(Core.SafeGet(pawn, "bIsWallRunning"))
-    local isWallJumped  = IsTruthyFlag(Core.SafeGet(pawn, "bWallJumped"))
 
     -- Ultra-fast idle early-out (~0.004 ms/tick when running normally on ground/air)
     local hasActiveEffect = isWallRunning
@@ -721,7 +759,10 @@ local function TickWallRunFeelO1()
     -- B) 1P Camera Roll via ControlRotation
     local maxRollCfg = tonumber(fxCfg.camera_roll_deg) or 12.0
     if maxRollCfg > 0.01 and type(pitch) == "number" and type(yaw) == "number" then
-        Core.SafeCall(pc, "SetControlRotation", { Pitch = pitch, Yaw = yaw, Roll = Fx.cur_roll })
+        _SCRATCH_ROT.Pitch = pitch
+        _SCRATCH_ROT.Yaw = yaw
+        _SCRATCH_ROT.Roll = Fx.cur_roll
+        Core.SafeCall(pc, "SetControlRotation", _SCRATCH_ROT)
         Fx.was_applying_roll = true
     end
 
@@ -741,20 +782,18 @@ local function TickWallRunFeelO1()
 
         if wpnRollDeg > 0.01 or math.abs(bobRoll) > 0.01 then
             local extraRoll = (side * wpnRollDeg * Fx.cur_fx_alpha) + bobRoll
-            SetSceneCompRelRot(Fx.fpp_root, {
-                Pitch = Fx.fpp_root_base_rot.Pitch,
-                Yaw   = Fx.fpp_root_base_rot.Yaw,
-                Roll  = Fx.fpp_root_base_rot.Roll + extraRoll,
-            })
+            _SCRATCH_ROT.Pitch = Fx.fpp_root_base_rot.Pitch
+            _SCRATCH_ROT.Yaw   = Fx.fpp_root_base_rot.Yaw
+            _SCRATCH_ROT.Roll  = Fx.fpp_root_base_rot.Roll + extraRoll
+            SetSceneCompRelRot(Fx.fpp_root, _SCRATCH_ROT)
             Fx.fpp_root_dirty = true
         end
 
         if Fx.fpp_root_base_loc and math.abs(bobZ) > 0.01 then
-            SetSceneCompRelLoc(Fx.fpp_root, {
-                X = Fx.fpp_root_base_loc.X,
-                Y = Fx.fpp_root_base_loc.Y,
-                Z = Fx.fpp_root_base_loc.Z + bobZ,
-            })
+            _SCRATCH_LOC.X = Fx.fpp_root_base_loc.X
+            _SCRATCH_LOC.Y = Fx.fpp_root_base_loc.Y
+            _SCRATCH_LOC.Z = Fx.fpp_root_base_loc.Z + bobZ
+            SetSceneCompRelLoc(Fx.fpp_root, _SCRATCH_LOC)
             Fx.fpp_root_dirty = true
         end
     elseif Fx.fpp_root_dirty and Core.IsValidObj(Fx.fpp_root) then
@@ -772,17 +811,15 @@ local function TickWallRunFeelO1()
         local yawAbs = math.abs(Fx.tp_mesh_base_rot.Yaw)
         if yawAbs > 45.0 and yawAbs < 135.0 then
             local signFix = (Fx.tp_mesh_base_rot.Yaw < 0) and 1.0 or -1.0
-            SetSceneCompRelRot(Fx.tp_mesh, {
-                Pitch = Fx.tp_mesh_base_rot.Pitch + (lean * signFix),
-                Yaw   = Fx.tp_mesh_base_rot.Yaw,
-                Roll  = Fx.tp_mesh_base_rot.Roll,
-            })
+            _SCRATCH_ROT.Pitch = Fx.tp_mesh_base_rot.Pitch + (lean * signFix)
+            _SCRATCH_ROT.Yaw   = Fx.tp_mesh_base_rot.Yaw
+            _SCRATCH_ROT.Roll  = Fx.tp_mesh_base_rot.Roll
+            SetSceneCompRelRot(Fx.tp_mesh, _SCRATCH_ROT)
         else
-            SetSceneCompRelRot(Fx.tp_mesh, {
-                Pitch = Fx.tp_mesh_base_rot.Pitch,
-                Yaw   = Fx.tp_mesh_base_rot.Yaw,
-                Roll  = Fx.tp_mesh_base_rot.Roll + lean,
-            })
+            _SCRATCH_ROT.Pitch = Fx.tp_mesh_base_rot.Pitch
+            _SCRATCH_ROT.Yaw   = Fx.tp_mesh_base_rot.Yaw
+            _SCRATCH_ROT.Roll  = Fx.tp_mesh_base_rot.Roll + lean
+            SetSceneCompRelRot(Fx.tp_mesh, _SCRATCH_ROT)
         end
         Fx.tp_mesh_dirty = true
     end
@@ -858,8 +895,8 @@ local function CollectTargetCMCsO1()
         if not Core.IsValidObj(pawn) or Core.IsCDO(pawn) then return end
         local cmc = Core.SafeGet(pawn, "CharacterMovement")
         if not Core.IsValidObj(cmc) or Core.IsCDO(cmc) then return end
-        local key = Core.GetAddressKey(cmc)
-        if not seen[key] then
+        local key = Core.GetAddress(cmc)
+        if key ~= 0 and not seen[key] then
             seen[key] = true
             cmcs[#cmcs + 1] = { cmc = cmc, key = key }
         end
@@ -983,108 +1020,122 @@ local function EnsurePhysicsLoop()
 end
 
 --------------------------------------------------------------------------------
--- 5. Diagnostics & Live Controls
+-- 5. Reborn Core Inspect Snapshot & Slash Commands (`/wallrun`, `/walljump`)
 --------------------------------------------------------------------------------
 
-local function InspectWallRun()
-    Log("=== WallRun Diagnostics ===")
+local LastError = nil
+
+local function BuildInspectSnapshot()
     local st = ReadNativeStatus()
-    if st then
-        Log(string.format("  Native DLL: loaded=%s, ok=%s, scan=%.2fms, err='%s'",
-            tostring(Native.loaded), tostring(st.ok), tonumber(st.scan_ms) or 0.0, tostring(st.error or "")))
-        Log(string.format("  1047.char.EnableWallRun  = %s (raw=%s, RVA=%s)",
-            tostring(st.wallrun_enabled), tostring(st.wallrun_raw), tostring(st.wallrun_rva)))
-        Log(string.format("  1047.char.EnableWallJump = %s (raw=%s, RVA=%s)",
-            tostring(st.walljump_enabled), tostring(st.walljump_raw), tostring(st.walljump_rva)))
-        Log(string.format("  1047.char.WallTestTime   = %.4f (orig=%.4f, RVA=%s)",
-            tonumber(st.wall_test_time) or -1, tonumber(st.original_wall_test_time) or -1, tostring(st.walltesttime_rva)))
-    else
-        Log("  Native DLL: status unavailable (loaded=" .. tostring(Native.loaded) .. ")")
-    end
-
-    Log(string.format("  Visuals/Audio FX: enabled=%s, loop=%s, curRoll=%.2f, curFovBoost=%.4f, side=%.0f",
-        tostring(RuntimeState.fx_enabled), tostring(RuntimeState.fx_loop_active),
-        Fx.cur_roll, Fx.cur_fov_boost, Fx.wall_side))
-
     local pc = Core.GetLocalPlayerController()
     local pawn = Core.IsValidObj(pc) and (Core.SafeGet(pc, "AcknowledgedPawn") or Core.SafeGet(pc, "Pawn")) or nil
+    local pawnInfo = { valid = false }
+
     if Core.IsValidObj(pawn) and not Core.IsCDO(pawn) then
         BindFxPawnO1(pawn, pc)
         EnsureAudioEventsO1(pawn)
-
         local camMode = GetActiveCameraModeO1(pawn)
-        Log(string.format("  Local Pawn: bIsWallRunning=%s, bWallJumped=%s, CamMode=%s (Roll=[%s..%s], FovMult=%s)",
-            tostring(Core.SafeGet(pawn, "bIsWallRunning")),
-            tostring(Core.SafeGet(pawn, "bWallJumped")),
-            Core.IsValidObj(camMode) and Core.GetObjFullName(camMode) or "none",
-            Core.IsValidObj(camMode) and tostring(Core.SafeGet(camMode, "ViewRollMin")) or "-",
-            Core.IsValidObj(camMode) and tostring(Core.SafeGet(camMode, "ViewRollMax")) or "-",
-            Core.IsValidObj(camMode) and tostring(Core.SafeGet(camMode, "FieldOfViewMultiplier")) or "-"))
-
-        local n, ang, zoom = ReadProxyWallInfo(Fx.fpp_anim)
-        Log(string.format("  AnimProxy(FPP): valid=%s, normal=(%s,%s), WallAngle=%s, zooming=%s",
-            tostring(Core.IsValidObj(Fx.fpp_anim)),
-            n and string.format("%.2f", n.X) or "-", n and string.format("%.2f", n.Y) or "-",
-            tostring(ang), tostring(zoom)))
-
-        Log(string.format("  Audio: AkComp=%s, AudioComp=%s, Footstep1P=%s, WallJump1P=%s",
-            tostring(Core.IsValidObj(Fx.ak_comp)), tostring(Core.IsValidObj(Fx.audio_comp)),
-            tostring(Core.IsValidObj(Fx.ev_footstep_1p)), tostring(Core.IsValidObj(Fx.ev_walljump_1p))))
-
+        local nx, ny, ang, zoom = ReadProxyWallInfo(Fx.fpp_anim)
         local cmc = Core.SafeGet(pawn, "CharacterMovement")
+        local wrInfoTbl, jmpInfoTbl = nil, nil
         if Core.IsValidObj(cmc) then
             local wrInfo = Core.SafeGet(cmc, "WallRunInfo")
             local jmpInfo = Core.SafeGet(cmc, "JumpInfo")
             if wrInfo ~= nil then
-                Log(string.format("  CMC WallRunInfo: MaxSpeed=%s, TerminalSpeed=%s, GravityScale=%s, MaxWallDist=%s, MinSpeed=%s, Cooldown=%s",
-                    tostring(Core.SafeGet(wrInfo, "MaxSpeed")),
-                    tostring(Core.SafeGet(wrInfo, "TerminalSpeed")),
-                    tostring(Core.SafeGet(wrInfo, "WallRunGravityScaling")),
-                    tostring(Core.SafeGet(wrInfo, "MaxWallDistance")),
-                    tostring(Core.SafeGet(wrInfo, "MinWallRunSpeed")),
-                    tostring(Core.SafeGet(wrInfo, "Cooldown"))))
+                wrInfoTbl = {
+                    max_speed = Core.SafeGet(wrInfo, "MaxSpeed"),
+                    terminal_speed = Core.SafeGet(wrInfo, "TerminalSpeed"),
+                    gravity_scaling = Core.SafeGet(wrInfo, "WallRunGravityScaling"),
+                    max_wall_distance = Core.SafeGet(wrInfo, "MaxWallDistance"),
+                    min_speed = Core.SafeGet(wrInfo, "MinWallRunSpeed"),
+                    cooldown = Core.SafeGet(wrInfo, "Cooldown"),
+                }
             end
             if jmpInfo ~= nil then
-                Log(string.format("  CMC JumpInfo: bWallJumpEnabled=%s, Horiz=%s, Vert=%s, Fwd=%s",
-                    tostring(Core.SafeGet(jmpInfo, "bWallJumpEnabled")),
-                    tostring(ReadScalableFloat(jmpInfo, "WallJumpHorizontalSpeed")),
-                    tostring(ReadScalableFloat(jmpInfo, "WallJumpVerticalSpeed")),
-                    tostring(ReadScalableFloat(jmpInfo, "WallJumpForwardVelocity"))))
+                jmpInfoTbl = {
+                    wall_jump_enabled = Core.SafeGet(jmpInfo, "bWallJumpEnabled"),
+                    horizontal = ReadScalableFloat(jmpInfo, "WallJumpHorizontalSpeed"),
+                    vertical = ReadScalableFloat(jmpInfo, "WallJumpVerticalSpeed"),
+                    forward = ReadScalableFloat(jmpInfo, "WallJumpForwardVelocity"),
+                }
             end
         end
-    else
-        Log("  Local Pawn: none active (Main Menu / Lobby)")
+
+        pawnInfo = {
+            valid = true,
+            is_wall_running = Core.SafeGet(pawn, "bIsWallRunning"),
+            wall_jumped = Core.SafeGet(pawn, "bWallJumped"),
+            cam_mode = Core.IsValidObj(camMode) and Core.GetObjFullName(camMode) or nil,
+            cam_roll_min = Core.IsValidObj(camMode) and Core.SafeGet(camMode, "ViewRollMin") or nil,
+            cam_roll_max = Core.IsValidObj(camMode) and Core.SafeGet(camMode, "ViewRollMax") or nil,
+            cam_fov_mult = Core.IsValidObj(camMode) and Core.SafeGet(camMode, "FieldOfViewMultiplier") or nil,
+            fpp_anim_valid = Core.IsValidObj(Fx.fpp_anim),
+            wall_normal = (nx and ny) and { x = nx, y = ny } or nil,
+            wall_angle = ang,
+            zooming = zoom,
+            ak_comp_valid = Core.IsValidObj(Fx.ak_comp),
+            audio_comp_valid = Core.IsValidObj(Fx.audio_comp),
+            cmc_valid = Core.IsValidObj(cmc),
+            wall_run_info = wrInfoTbl,
+            jump_info = jmpInfoTbl,
+        }
     end
 
-    local okOpt, opts = pcall(FindAllOf, "GF1047GameOptions_MovementCustomModifiers")
-    if okOpt and opts and #opts > 0 then
-        for idx, o in ipairs(opts) do
-            if Core.IsValidObj(o) and not Core.IsCDO(o) then
-                local wrOpt = Core.SafeGet(o, "EnableWallRun")
-                local wjOpt = Core.SafeGet(o, "EnableWallJump")
-                Log(string.format("  GameOptions[%d]: EnableWallRun=%s, EnableWallJump=%s",
-                    idx,
-                    tostring(wrOpt and Core.SafeGet(wrOpt, "DefaultValue")),
-                    tostring(wjOpt and Core.SafeGet(wjOpt, "DefaultValue"))))
-            end
-        end
-    end
+    return {
+        config = {
+            enabled = Config.enabled ~= false,
+            enable_wall_run = Config.enable_wall_run ~= false,
+            enable_wall_jump = Config.enable_wall_jump ~= false,
+            block_jetpack_recharge_on_wall = Config.block_jetpack_recharge_on_wall ~= false,
+            wall_test_time = Config.wall_test_time,
+            visuals_enabled = type(Config.visuals_and_audio) == "table" and Config.visuals_and_audio.enabled ~= false,
+            custom_physics_enabled = type(Config.custom_physics) == "table" and Config.custom_physics.enabled == true,
+        },
+        flags = {
+            wall_run = RuntimeState.wall_run == true,
+            wall_jump = RuntimeState.wall_jump == true,
+            block_wall_jetpack = RuntimeState.block_wall_jetpack == true,
+            fx_enabled = RuntimeState.fx_enabled == true,
+            fx_loop_active = RuntimeState.fx_loop_active == true,
+            physics_loop_active = RuntimeState.physics_loop_active == true,
+            cur_roll = Fx.cur_roll,
+            cur_fov_boost = Fx.cur_fov_boost,
+            wall_side = Fx.wall_side,
+        },
+        native = st and {
+            loaded = Native.loaded == true,
+            ok = st.ok == true,
+            scan_ms = st.scan_ms,
+            wallrun_enabled = st.wallrun_enabled,
+            walljump_enabled = st.walljump_enabled,
+            jetpack_wall_recharge_blocked = st.jetpack_wall_recharge_blocked,
+            wall_test_time = st.wall_test_time,
+            error = st.error,
+        } or { loaded = Native.loaded == true, ok = false },
+        pawn = pawnInfo,
+        last_error = LastError,
+    }
 end
 
 local function SetWallRun(enabled, reason)
     RuntimeState.wall_run = (enabled == true)
     ApplyNativeCVars(reason or "set_wallrun")
+    Core.RecordEvent(MOD_NAME, "WallRun -> " .. (RuntimeState.wall_run and "ON" or "OFF"))
 end
 
 local function SetWallJump(enabled, reason)
     RuntimeState.wall_jump = (enabled == true)
     ApplyNativeCVars(reason or "set_walljump")
+    Core.RecordEvent(MOD_NAME, "WallJump -> " .. (RuntimeState.wall_jump and "ON" or "OFF"))
 end
 
 local function ToggleFx(reason)
     RuntimeState.fx_enabled = not RuntimeState.fx_enabled
     EnsureFxLoop()
-    Log(string.format("Visuals/Audio FX toggled %s (%s).", RuntimeState.fx_enabled and "ON" or "OFF", tostring(reason)))
+    local msg = string.format("Visuals/Audio FX -> %s", RuntimeState.fx_enabled and "ON" or "OFF")
+    Log(msg .. " (" .. tostring(reason) .. ").")
+    Core.RecordEvent(MOD_NAME, msg)
+    return msg
 end
 
 local function ReloadAll(reason)
@@ -1095,62 +1146,85 @@ local function ReloadAll(reason)
     if Config.custom_physics and Config.custom_physics.enabled then
         ApplyPhysicsPass(reason or "reload")
     end
+    return string.format("wr=%s, wj=%s, fx=%s",
+        RuntimeState.wall_run and "on" or "off",
+        RuntimeState.wall_jump and "on" or "off",
+        RuntimeState.fx_enabled and "on" or "off")
+end
+
+local function FormatWallRunStatus()
+    return string.format("WallRun=%s | WallJump=%s | FX=%s | BlockWallJetpack=%s",
+        RuntimeState.wall_run and "ON" or "OFF",
+        RuntimeState.wall_jump and "ON" or "OFF",
+        RuntimeState.fx_enabled and "ON" or "OFF",
+        RuntimeState.block_wall_jetpack and "ON" or "OFF")
+end
+
+local function HandleWallRunCommand(args)
+    local sub = (args and args[1] and tostring(args[1]):lower()) or "status"
+    if sub == "on" then
+        SetWallRun(true, "command /wallrun on")
+        Core.ChatLocal(MOD_NAME, "WallRun -> ON", { always_show = true })
+    elseif sub == "off" then
+        SetWallRun(false, "command /wallrun off")
+        Core.ChatLocal(MOD_NAME, "WallRun -> OFF", { always_show = true })
+    elseif sub == "toggle" then
+        SetWallRun(not RuntimeState.wall_run, "command /wallrun toggle")
+        Core.ChatLocal(MOD_NAME, "WallRun -> " .. (RuntimeState.wall_run and "ON" or "OFF"), { always_show = true })
+    elseif sub == "fx" then
+        local msg = ToggleFx("command /wallrun fx")
+        Core.ChatLocal(MOD_NAME, msg, { always_show = true })
+    elseif sub == "jetpack" or sub == "jp" then
+        RuntimeState.block_wall_jetpack = not RuntimeState.block_wall_jetpack
+        ApplyNativeCVars("command /wallrun jetpack")
+        local msg = "Block Jetpack Wall Recharge -> " .. (RuntimeState.block_wall_jetpack and "ON" or "OFF")
+        Core.RecordEvent(MOD_NAME, msg)
+        Core.ChatLocal(MOD_NAME, msg, { always_show = true })
+    elseif sub == "status" or sub == "" then
+        Core.ChatLocal(MOD_NAME, FormatWallRunStatus(), { always_show = true })
+    else
+        Core.ChatLocal(MOD_NAME, "Usage: /wallrun [on|off|toggle|status|fx|jetpack]", { always_show = true })
+    end
+end
+
+local function HandleWallJumpCommand(args)
+    local sub = (args and args[1] and tostring(args[1]):lower()) or "toggle"
+    if sub == "on" then
+        SetWallJump(true, "command /walljump on")
+        Core.ChatLocal(MOD_NAME, "WallJump -> ON", { always_show = true })
+    elseif sub == "off" then
+        SetWallJump(false, "command /walljump off")
+        Core.ChatLocal(MOD_NAME, "WallJump -> OFF", { always_show = true })
+    elseif sub == "toggle" or sub == "" then
+        SetWallJump(not RuntimeState.wall_jump, "command /walljump toggle")
+        Core.ChatLocal(MOD_NAME, "WallJump -> " .. (RuntimeState.wall_jump and "ON" or "OFF"), { always_show = true })
+    else
+        Core.ChatLocal(MOD_NAME, "Usage: /walljump [on|off|toggle]", { always_show = true })
+    end
 end
 
 --------------------------------------------------------------------------------
--- 6. Console Commands, Hotkeys & Startup
+-- 6. Reborn Core Registration, Optional Toggle Hotkey & Startup
 --------------------------------------------------------------------------------
 
 LoadConfig()
 
-pcall(function()
-    RegisterConsoleCommandHandler("wallrun_status", function()
-        ExecuteInGameThread(function() pcall(InspectWallRun) end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_inspect", function()
-        ExecuteInGameThread(function() pcall(InspectWallRun) end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_reload", function()
-        ExecuteInGameThread(function() pcall(ReloadAll, "console reload") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_on", function()
-        ExecuteInGameThread(function() pcall(SetWallRun, true, "console wallrun_on") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_off", function()
-        ExecuteInGameThread(function() pcall(SetWallRun, false, "console wallrun_off") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_toggle", function()
-        ExecuteInGameThread(function() pcall(SetWallRun, not RuntimeState.wall_run, "console wallrun_toggle") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("walljump_on", function()
-        ExecuteInGameThread(function() pcall(SetWallJump, true, "console walljump_on") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("walljump_off", function()
-        ExecuteInGameThread(function() pcall(SetWallJump, false, "console walljump_off") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("walljump_toggle", function()
-        ExecuteInGameThread(function() pcall(SetWallJump, not RuntimeState.wall_jump, "console walljump_toggle") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_fx_toggle", function()
-        ExecuteInGameThread(function() pcall(ToggleFx, "console") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("wallrun_jetpack_toggle", function()
-        ExecuteInGameThread(function()
-            RuntimeState.block_wall_jetpack = not RuntimeState.block_wall_jetpack
-            pcall(ApplyNativeCVars, "console wallrun_jetpack_toggle")
-        end)
-        return true
-    end)
+Core.RegisterCommand(MOD_NAME, "wallrun", HandleWallRunCommand, {
+    usage = "/wallrun [on|off|toggle|status|fx|jetpack]",
+    description = "Toggle or inspect WallRun, FX, and wall jetpack recharge block",
+})
+
+Core.RegisterCommand(MOD_NAME, "walljump", HandleWallJumpCommand, {
+    usage = "/walljump [on|off|toggle]",
+    description = "Toggle WallJump on or off",
+})
+
+Core.RegisterReload(MOD_NAME, function(reason)
+    return ReloadAll(reason or "reload")
+end)
+
+Core.RegisterInspect(MOD_NAME, function()
+    return BuildInspectSnapshot()
 end)
 
 local function RegisterDebouncedKey(keyName, tag, fn)
@@ -1160,6 +1234,7 @@ local function RegisterDebouncedKey(keyName, tag, fn)
     pcall(function()
         RegisterKeyBind(kc, function()
             ExecuteInGameThread(function()
+                if Core.IsChatInputFocused() then return end
                 local now = os.clock()
                 if (now - (RuntimeState.last_hotkey_clock[tag] or -10)) < 0.30 then return end
                 RuntimeState.last_hotkey_clock[tag] = now
@@ -1169,29 +1244,44 @@ local function RegisterDebouncedKey(keyName, tag, fn)
     end)
 end
 
-if Config.enable_reload_hotkey then
-    RegisterDebouncedKey(Config.reload_hotkey or "F5", "reload", function()
-        ReloadAll("hotkey " .. tostring(Config.reload_hotkey or "F5"))
-    end)
-end
-
 if Config.enable_toggle_hotkey then
     RegisterDebouncedKey(Config.toggle_hotkey, "toggle", function()
         local nextState = not (RuntimeState.wall_run and RuntimeState.wall_jump)
         RuntimeState.wall_run = nextState
         RuntimeState.wall_jump = nextState
         ApplyNativeCVars("hotkey toggle")
+        Core.RecordEvent(MOD_NAME, "Hotkey toggled WallRun & WallJump -> " .. (nextState and "ON" or "OFF"))
+        Core.ChatLocal(MOD_NAME, "WallRun & WallJump -> " .. (nextState and "ON" or "OFF"))
     end)
 end
 
-Core.DelayGameThread(500, function()
-    ApplyNativeCVars("startup")
-    EnsureFxLoop()
-    EnsurePhysicsLoop()
+Core.OnWorldTransition(MOD_NAME, function()
+    ResetFxPawnCache(nil)
+    Fx.cam_modes_base = {}
+    RuntimeState.patched_cmcs = {}
 end)
 
+Core.DelayGameThread(500, function()
+    local ok, err = pcall(function()
+        ApplyNativeCVars("startup")
+        EnsureFxLoop()
+        EnsurePhysicsLoop()
+    end)
+    if not ok then
+        LastError = "Startup error: " .. tostring(err)
+        Log("ERROR in startup: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
+    end
+end)
+
+Core.RecordEvent(MOD_NAME, "Initialized", {
+    wall_run = RuntimeState.wall_run,
+    wall_jump = RuntimeState.wall_jump,
+    fx = RuntimeState.fx_enabled,
+})
+
 Log(string.format(
-    "Ready (enabled=%s, wall_run=%s, wall_jump=%s, fx=%s, custom_physics=%s, console='wallrun_status|wallrun_toggle|walljump_toggle|wallrun_fx_toggle|wallrun_reload').",
+    "Ready (enabled=%s, wall_run=%s, wall_jump=%s, fx=%s, custom_physics=%s | /wallrun, /walljump, /reload WallRun, /inspect WallRun).",
     tostring(Config.enabled ~= false),
     tostring(RuntimeState.wall_run),
     tostring(RuntimeState.wall_jump),

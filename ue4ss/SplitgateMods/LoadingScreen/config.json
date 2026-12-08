@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "image_file": "loading/loading.png",
+  "image_files": [
+    ""
+  ],
+  "randomize": true,
+  "randomize_per_load": false,
+  "boot_only": true,
+  "replace_loading_screen": true,
+  "replace_splash_backdrop": true,
+  "poll_interval_ms": 2000,
+  "debug_logging": false
+}

@@ -110,6 +110,33 @@ local function _readDeathState(di)
     return di.DeathState
 end
 
+local function _readPlayerTickInfo(ps)
+    local psAddr = ps:GetAddress()
+    local pawn = ps.PawnPrivate
+    local tpIdx = nil
+    local isDead = false
+    if pawn and pawn:IsValid() then
+        local repMove = pawn.RepMoveWithCharacterState
+        if repMove ~= nil then
+            local rawTp = repMove.TeleportMoveIndex
+            if type(rawTp) == "number" then
+                tpIdx = rawTp
+            end
+        end
+        local hc = pawn.HealthComponent
+        if hc and hc:IsValid() then
+            local di = hc.DeathInfo
+            if di ~= nil then
+                local ds = di.DeathState
+                if type(ds) == "number" and ds ~= 0 then
+                    isDead = true
+                end
+            end
+        end
+    end
+    return psAddr, pawn, tpIdx, isDead
+end
+
 function StatsTracker.New(opts)
     local self = {
         Core = opts.Core,
@@ -120,7 +147,7 @@ function StatsTracker.New(opts)
         ascLib = nil,
         flowMgr = nil,
         match = nil,
-        non_match_gs_addr = "",
+        non_match_gs_addr = 0,
         lastSavedRevision = 0,
     }
 
@@ -192,7 +219,7 @@ function StatsTracker.New(opts)
                             end
                             if not Core.IsValidObj(killerPS) then
                                 local kps = ExtractPlayerStateFromActor(act, 0)
-                                if Core.IsValidObj(kps) and Core.GetAddressKey(kps) ~= Core.GetAddressKey(victimPS) then
+                                if Core.IsValidObj(kps) and Core.GetAddress(kps) ~= Core.GetAddress(victimPS) then
                                     killerPS = kps
                                 end
                             end
@@ -213,7 +240,7 @@ function StatsTracker.New(opts)
             local okL, dmg = Core.SafeCall(pawn, "GetLastDamagedBy")
             if okL and Core.IsValidObj(dmg) then
                 local kps = ExtractPlayerStateFromActor(dmg, 0)
-                if Core.IsValidObj(kps) and Core.GetAddressKey(kps) ~= Core.GetAddressKey(victimPS) then
+                if Core.IsValidObj(kps) and Core.GetAddress(kps) ~= Core.GetAddress(victimPS) then
                     killerPS = kps
                 end
             end
@@ -258,7 +285,7 @@ function StatsTracker.New(opts)
         end
         for _, part in ipairs(winners) do
             local wPS = Core.SafeGet(part, "Player")
-            if Core.IsValidObj(wPS) and Core.GetAddressKey(wPS) == localKey then
+            if Core.IsValidObj(wPS) and Core.GetAddress(wPS) == localKey then
                 return "win"
             end
             local wTeam = Core.SafeGet(part, "TeamID")
@@ -272,7 +299,7 @@ function StatsTracker.New(opts)
 
     local function DetermineOutcome(gs, localPS, matchState)
         local Core = self.Core
-        local localKey = Core.IsValidObj(localPS) and Core.GetAddressKey(localPS) or matchState.local_ps_key
+        local localKey = Core.IsValidObj(localPS) and Core.GetAddress(localPS) or matchState.local_ps_key
         local localTeam = Core.IsValidObj(localPS) and (Core.SafeGet(Core.SafeGet(localPS, "TeamID"), "TeamID") or 255) or matchState.local_team_id
 
         -- 1) Primary: inspect ALL RoundOutcomes across multi-round matches (e.g., 4-round Takedown)
@@ -315,12 +342,12 @@ function StatsTracker.New(opts)
             local sawOther = false
             for _, ps in ipairs(players) do
                 if Core.IsValidObj(ps) then
-                    local psKey = Core.GetAddressKey(ps)
+                    local psKey = Core.GetAddress(ps)
                     local tid = Core.SafeGet(Core.SafeGet(ps, "TeamID"), "TeamID") or 255
                     local sc = tonumber(Core.SafeGet(ps, "Score")) or 0
                     local rsc = Core.SafeGet(ps, "ReplicatedStatsContainer")
                     local itemsArr = rsc and Core.SafeGet(rsc, "Items") or nil
-                    if itemsArr then
+                    if itemsArr and Core.GetArrayNum(itemsArr) > 0 then
                         for _, it in ipairs(Core.SnapshotTArray(itemsArr)) do
                             local tag = Core.SafeGet(it, "ID")
                             if tag and Core.ToLuaString(Core.SafeGet(tag, "TagName")) == "GameStats.Player.Score" then
@@ -349,9 +376,33 @@ function StatsTracker.New(opts)
         return "draw"
     end
 
+    local function ReadReplicatedStats(localPS, m)
+        local Core = self.Core
+        if not Core.IsValidObj(localPS) or not m then return end
+        local rsc = Core.SafeGet(localPS, "ReplicatedStatsContainer")
+        local itemsArr = rsc and Core.SafeGet(rsc, "Items") or nil
+        if itemsArr ~= nil and Core.GetArrayNum(itemsArr) > 0 then
+            for _, entry in ipairs(Core.SnapshotTArray(itemsArr)) do
+                local tag = Core.SafeGet(entry, "ID")
+                local tagName = tag and Core.ToLuaString(Core.SafeGet(tag, "TagName")) or ""
+                local val = tonumber(Core.SafeGet(entry, "Value")) or 0
+                if tagName == "GameStats.Player.Damage" then
+                    m.damage = math.max(m.damage, val)
+                elseif tagName == "GameStats.Player.Score" then
+                    m.score = math.max(m.score, val)
+                elseif tagName == "GameStats.Player.KillsAndAssists" then
+                    m.kills_and_assists = math.max(m.kills_and_assists, val)
+                end
+            end
+        end
+    end
+
     local function FlushMatch(reason, gs, localPS)
         local m = self.match
         if not m or m.flushed or m.is_excluded then return end
+        if self.Core.IsValidObj(localPS) then
+            ReadReplicatedStats(localPS, m)
+        end
         m.flushed = true
 
         local durationSec = math.max(1, math.floor((os.clock() - m.started_at) + 0.5))
@@ -509,7 +560,7 @@ function StatsTracker.New(opts)
         end
         if not Core.IsValidObj(gs) then return end
 
-        local gsAddr = Core.GetAddressKey(gs)
+        local gsAddr = Core.GetAddress(gs)
         if gsAddr == self.non_match_gs_addr then
             return
         end
@@ -518,7 +569,8 @@ function StatsTracker.New(opts)
             if gsFull:find("MainMenuGameState", 1, true) then
                 self.non_match_gs_addr = gsAddr
                 if self.match and not self.match.flushed then
-                    FlushMatch("mainmenu_gs", gs, nil)
+                    local flushPs = Core.SafeGet(pc, "PlayerState")
+                    FlushMatch("mainmenu_gs", gs, flushPs)
                 end
                 self.match = nil
                 return
@@ -536,12 +588,13 @@ function StatsTracker.New(opts)
             self.match = {
                 gs_addr = gsAddr,
                 started_at = os.clock(),
+                last_stats_read_at = -10.0,
                 mode = modeName,
                 map = mapName,
                 category = category,
                 is_excluded = isExcluded,
                 flushed = false,
-                local_ps_key = Core.GetAddressKey(localPS),
+                local_ps_key = Core.GetAddress(localPS),
                 player_key = Core.GetStablePlayerKey(localPS),
                 local_team_id = Core.SafeGet(Core.SafeGet(localPS, "TeamID"), "TeamID") or 255,
                 score = 0,
@@ -579,60 +632,29 @@ function StatsTracker.New(opts)
         local m = self.match
         if not m or m.flushed or m.is_excluded then return end
 
-        m.local_ps_key = Core.GetAddressKey(localPS)
+        local now = os.clock()
+        m.local_ps_key = Core.GetAddress(localPS)
         m.local_team_id = Core.SafeGet(Core.SafeGet(localPS, "TeamID"), "TeamID") or m.local_team_id
 
-        -- 1) Read authoritative LocalPS.ReplicatedStatsContainer (Damage, Score, KillsAndAssists)
-        local rsc = Core.SafeGet(localPS, "ReplicatedStatsContainer")
-        local itemsArr = rsc and Core.SafeGet(rsc, "Items") or nil
-        if itemsArr ~= nil then
-            for _, entry in ipairs(Core.SnapshotTArray(itemsArr)) do
-                local tag = Core.SafeGet(entry, "ID")
-                local tagName = tag and Core.ToLuaString(Core.SafeGet(tag, "TagName")) or ""
-                local val = tonumber(Core.SafeGet(entry, "Value")) or 0
-                if tagName == "GameStats.Player.Damage" then
-                    m.damage = math.max(m.damage, val)
-                elseif tagName == "GameStats.Player.Score" then
-                    m.score = math.max(m.score, val)
-                elseif tagName == "GameStats.Player.KillsAndAssists" then
-                    m.kills_and_assists = math.max(m.kills_and_assists, val)
-                end
-            end
+        -- 1) Read authoritative LocalPS.ReplicatedStatsContainer every 3.0s (always forced in FlushMatch)
+        if (now - (m.last_stats_read_at or -10.0)) >= 3.0 then
+            m.last_stats_read_at = now
+            ReadReplicatedStats(localPS, m)
         end
 
-        -- 2) Track Kills / Deaths / Headshots / Streaks / Multikills / Portal Kills via DeathInfo
-        local now = os.clock()
+        -- 2) Track Kills / Deaths / Headshots / Streaks / Multikills / Portal Kills via DeathInfo (bundled pcall)
         local pa = Core.SafeGet(gs, "PlayerArray")
-        if pa ~= nil then
+        if pa ~= nil and Core.GetArrayNum(pa) > 0 then
             for _, ps in ipairs(Core.SnapshotTArray(pa)) do
                 if Core.IsValidObj(ps) then
-                    local psKey = Core.GetAddressKey(ps)
-                    local pawn = Core.SafeGet(ps, "PawnPrivate")
-                    local isDeadNow = false
-                    if Core.IsValidObj(pawn) then
-                        -- Track recent teleport index for Flank / Portal Kill detection
-                        local repMove = Core.SafeGet(pawn, "RepMoveWithCharacterState")
-                        if repMove ~= nil then
-                            local tpIdx = Core.SafeGet(repMove, "TeleportMoveIndex")
-                            if type(tpIdx) == "number" then
-                                if m.last_tp_idx[psKey] ~= nil and m.last_tp_idx[psKey] ~= tpIdx then
-                                    m.last_tp_time[psKey] = now
-                                end
-                                m.last_tp_idx[psKey] = tpIdx
+                    local okInfo, psKey, pawn, tpIdx, isDeadNow = pcall(_readPlayerTickInfo, ps)
+                    if okInfo and psKey and psKey ~= 0 then
+                        if type(tpIdx) == "number" then
+                            if m.last_tp_idx[psKey] ~= nil and m.last_tp_idx[psKey] ~= tpIdx then
+                                m.last_tp_time[psKey] = now
                             end
+                            m.last_tp_idx[psKey] = tpIdx
                         end
-
-                        local hc = Core.SafeGet(pawn, "HealthComponent")
-                        if Core.IsValidObj(hc) then
-                            local di = Core.SafeGet(hc, "DeathInfo")
-                            if di ~= nil then
-                                local okDs, ds = pcall(_readDeathState, di)
-                                if okDs and type(ds) == "number" and ds ~= 0 then
-                                    isDeadNow = true
-                                end
-                            end
-                        end
-                    end
 
                     local wasDead = m.tracked_dead[psKey] == true
                     m.tracked_dead[psKey] = isDeadNow
@@ -642,7 +664,7 @@ function StatsTracker.New(opts)
                         m.streaks[psKey] = 0
 
                         local killerPS, isHeadshot, isPortalCause = ResolveKillerAndCause(pawn, ps)
-                        local killerKey = Core.IsValidObj(killerPS) and Core.GetAddressKey(killerPS) or nil
+                        local killerKey = Core.IsValidObj(killerPS) and Core.GetAddress(killerPS) or nil
 
                         if killerKey then
                             m.streaks[killerKey] = (m.streaks[killerKey] or 0) + 1
@@ -698,6 +720,7 @@ function StatsTracker.New(opts)
                         end
 
                         m.had_any_kill = true
+                    end
                     end
                 end
             end

@@ -3,7 +3,11 @@
   "skip_bootflow_screens": true,
   "stop_intro_bink_movies": true,
   "auto_skip_login_prompt": true,
-  "max_boot_seconds": 30.0,
-  "poll_interval_ms": 250,
+  "hide_title_logo": true,
+  "hide_loading_spinner": true,
+  "native_splash": true,
+  "native_splash_spinner": true,
+  "max_boot_seconds": 1.0,
+  "poll_interval_ms": 100,
   "debug_logging": false
 }

@@ -1,8 +1,19 @@
 -- ============================================================================
--- BetterSpectator Module: slots.lua
--- Deterministic slot assignment ([1]-[4] Team 1, [5]-[8] Team 2), cached
--- PlayerState / APortalWarsCharacterV2 tracking, native bot-spectating unlock,
--- and idempotent [1]-[8] player/scoreboard prefixing with clean restoration.
+-- BetterSpectator v2 Module: slots.lua
+-- Dynamic unlimited player slots with self-labeling combo prefixes:
+--   * Slots  1-8 : [1]-[8]   (Keys 1-8)
+--   * Slots  9-16: [C1]-[C8] (Keys Ctrl + 1-8)
+--   * Slots 17-24: [A1]-[A8] (Keys Alt + 1-8)
+--   * Slots 25+  : [25]-[N]  (Reachable via /spec <N|name> or LMB/RMB)
+--
+-- Also provides:
+--   - Classic 4v4 preservation ([1]-[4] Team 1, [5]-[8] Team 2 when <=8 total across 2 teams)
+--   - Sequential team fill across 8-slot banks for >8 players (e.g. 8v8 -> [1]-[8] & [C1]-[C8])
+--   - Native bot-spectating unlock (`UGF1047GameOptions_Spectator`)
+--   - Idempotent prefixing & guaranteed full restoration on spectator exit
+--   - O(1) SceneManager cache (Pause/Popup overlay guard, MatchStatusVM, SpectatorVM,
+--     KillFeed list, WorldIndicators for overhead nameplates & Splitball/Objective tracking)
+--   - Strict `bIsRevealed` restoration on `UPortalWarsUIPlayerIndicatorViewModel`
 --
 -- Performance: Strictly O(1) pointer walks (ZERO FindAllOf calls!).
 -- ============================================================================
@@ -20,15 +31,57 @@ local function SafeSetBool(Core, obj, prop, val)
 end
 
 --------------------------------------------------------------------------------
--- 1. Name, Team, Pawn & GameOptions Helpers
+-- 1. Self-Labeling Slot Formatting, Query Parsing & Prefix Stripping
 --------------------------------------------------------------------------------
 
---- Strips any leading `[1] ` .. `[8] ` (or `[N] `) slot prefix to recover the clean base name.
+--- Maps any numeric slot index >= 1 to its self-labeling display token:
+---   1..8 -> "1".."8", 9..16 -> "C1".."C8", 17..24 -> "A1".."A8", 25+ -> "25".."N".
+function Slots.FormatSlotLabel(slotNum)
+    local n = tonumber(slotNum)
+    if not n or n < 1 then return "?" end
+    n = math.floor(n)
+    if n <= 8 then
+        return tostring(n)
+    elseif n <= 16 then
+        return "C" .. tostring(n - 8)
+    elseif n <= 24 then
+        return "A" .. tostring(n - 16)
+    end
+    return tostring(n)
+end
+
+--- Parses a slot query string into a numeric slot index:
+---   "1".."99", "#3", "[3]" -> N
+---   "c1".."c8", "[c1]"     -> 9..16
+---   "a1".."a8", "[a1]"     -> 17..24
+function Slots.ParseSlotQuery(query)
+    if type(query) ~= "string" then return nil end
+    local q = query:gsub("^%s+", ""):gsub("%s+$", "")
+    if #q == 0 then return nil end
+    -- Strip optional surrounding brackets or leading #
+    q = q:gsub("^%[", ""):gsub("%]$", ""):gsub("^#", "")
+
+    local mod, dig = q:match("^([CcAa])([1-8])$")
+    if mod and dig then
+        local d = tonumber(dig)
+        if mod:upper() == "C" then return 8 + d end
+        if mod:upper() == "A" then return 16 + d end
+    end
+
+    local numStr = q:match("^(%d+)$")
+    if numStr then
+        local n = tonumber(numStr)
+        if n and n >= 1 then return math.floor(n) end
+    end
+    return nil
+end
+
+--- Strips any leading `[1]`, `[C1]`, `[A1]`, `[25]` prefixes to recover clean base name.
 function Slots.StripSlotPrefix(name)
     if type(name) ~= "string" then return "" end
     local s = name
     while true do
-        local stripped, count = s:gsub("^%[%d+%]%s+", "", 1)
+        local stripped, count = s:gsub("^%[[CcAa]?%d+%]%s*", "", 1)
         if count == 0 then break end
         s = stripped
     end
@@ -36,8 +89,12 @@ function Slots.StripSlotPrefix(name)
 end
 
 function Slots.FormatSlotName(slotNum, baseName)
-    return string.format("[%d] %s", slotNum, tostring(baseName or ""))
+    return string.format("[%s] %s", Slots.FormatSlotLabel(slotNum), tostring(baseName or ""))
 end
+
+--------------------------------------------------------------------------------
+-- 2. Team, Pawn, Health & Spectator GameOptions Helpers
+--------------------------------------------------------------------------------
 
 local function _readTeamIdField(t) return t.TeamID end
 local function _readCurrentVal(d) return d.CurrentValue end
@@ -60,7 +117,6 @@ function Slots.ResolveSpectatorTeamId(ctx)
         return ctx.state.cached_spec_team_id
     end
 
-    -- 1) Primary: O(1) StaticFindObject on TeamIdFunctionLibrary (ZERO scans!)
     local okLib, lib = pcall(StaticFindObject, "/Script/GameFramework1047.Default__GF1047TeamIdFunctionLibrary")
     if okLib and Core.IsValidObj(lib) then
         for _, fn in ipairs({ "GetSpectatorTeamId", "GetSpectatorTeam", "SpectatorTeamId" }) do
@@ -79,7 +135,6 @@ function Slots.ResolveSpectatorTeamId(ctx)
         end
     end
 
-    -- 2) Secondary: cached O(1) GameLobbyVM (forceScan=false)
     local lvm = ctx.Engine:GetGameLobbyVM(false)
     if Core.IsValidObj(lvm) then
         local specVM = Core.SafeGet(lvm, "Spectators")
@@ -92,8 +147,8 @@ function Slots.ResolveSpectatorTeamId(ctx)
         end
     end
 
-    ctx.state.cached_spec_team_id = 255
-    return 255
+    ctx.state.cached_spec_team_id = 254
+    return 254
 end
 
 function Slots.IsCharacterPawn(Core, pawn)
@@ -174,7 +229,7 @@ function Slots.ResolveControllerForPS(Core, ps)
 end
 
 --- Enables `bCanSpectateBots` / `bCanSpectateEnemies` / `bFreeCamEnabled` on the
---- match's `UGF1047GameOptions_Spectator` so even native LMB/RMB/F1-F8 can spectate bots!
+--- match's `UGF1047GameOptions_Spectator` so native LMB/RMB/F1-F8 can spectate bots too!
 function Slots.ApplySpectatorGameOptions(ctx, enable)
     local Core = ctx.Core
     if enable and ctx.config.unlock_bot_spectating == false then return end
@@ -221,7 +276,10 @@ function Slots.ApplySpectatorGameOptions(ctx, enable)
 end
 
 --------------------------------------------------------------------------------
--- 2. Deterministic Slot Assignment ([1]-[4] Team 1, [5]-[8] Team 2)
+-- 3. Unlimited Dynamic Slot Assignment
+--    * <=8 total players & <=4 per team across 2 teams: classic [1]-[4] T1, [5]-[8] T2
+--    * >8 players (or >4 on one team): sequential by team across 8-slot banks
+--      (so 8v8 puts Team 1 on [1]-[8] and Team 2 on [C1]-[C8]; 12v12 fills through [A8]; 25+ -> [25]..)
 --------------------------------------------------------------------------------
 
 local function ComparePlayerEntries(a, b)
@@ -239,6 +297,8 @@ function Slots.Refresh(ctx)
     local gs = ctx.Engine:GetGameState(false)
     if not Core.IsValidObj(gs) then
         ctx.state.slots = {}
+        ctx.state.slot_order = {}
+        ctx.state.max_slot = 0
         ctx.state.players_by_addr = {}
         ctx.state.players_by_pawn_addr = {}
         ctx.state.active_players = {}
@@ -252,6 +312,8 @@ function Slots.Refresh(ctx)
     local pa = Core.SafeGet(gs, "PlayerArray")
     if not pa then
         ctx.state.slots = {}
+        ctx.state.slot_order = {}
+        ctx.state.max_slot = 0
         ctx.state.players_by_addr = {}
         ctx.state.players_by_pawn_addr = {}
         ctx.state.active_players = {}
@@ -291,7 +353,6 @@ function Slots.Refresh(ctx)
                             ctx.state.original_ps_names[psAddr] = baseName
                         end
                     elseif #stripped > 0 and stripped ~= "<Unknown>" and stripped ~= baseName then
-                        -- Legitimate rename (e.g. BotChatter renaming Ace 0 -> GingyGutter9000)
                         baseName = stripped
                         ctx.state.original_ps_names[psAddr] = baseName
                     end
@@ -303,6 +364,7 @@ function Slots.Refresh(ctx)
 
                     local entry = {
                         slot = nil,
+                        slot_label = "?",
                         ps = ps,
                         ps_addr = psAddr,
                         pawn = isChar and pawn or nil,
@@ -349,28 +411,44 @@ function Slots.Refresh(ctx)
     ctx.state.team1_raw_id = team1Raw
     ctx.state.team2_raw_id = team2Raw
 
-    local team1List = {}
-    local team2List = {}
-    local overflowList = {}
+    local slotMap = {}
+    local slotOrder = {}
+    local maxSlot = 0
     local isMultiTeamOrFFA = (#distinctTeams > 2)
 
+    local function AssignSlot(entry, slotIndex)
+        entry.slot = slotIndex
+        entry.slot_label = Slots.FormatSlotLabel(slotIndex)
+        slotMap[slotIndex] = entry
+        slotOrder[#slotOrder + 1] = entry
+        if slotIndex > maxSlot then maxSlot = slotIndex end
+    end
+
     if isMultiTeamOrFFA then
+        local bucketByRaw = {}
+        for i, rawId in ipairs(distinctTeams) do
+            bucketByRaw[rawId] = i
+        end
         table.sort(active, function(a, b)
             if a.team_raw ~= b.team_raw then return a.team_raw < b.team_raw end
             return ComparePlayerEntries(a, b)
         end)
-        for i, entry in ipairs(active) do
-            entry.team_bucket = (i <= 4) and 1 or 2
-            entry.team_label = (entry.team_raw >= 0) and ("Team " .. tostring(entry.team_raw + (distinctTeamsMap[0] and 1 or 0))) or "FFA"
-            if i <= 4 then
-                team1List[#team1List + 1] = entry
-            elseif i <= 8 then
-                team2List[#team2List + 1] = entry
+        local isPureFFA = (#distinctTeams == #active and #active >= 3)
+        for idx, entry in ipairs(active) do
+            local bIdx = bucketByRaw[entry.team_raw] or 1
+            entry.team_bucket = bIdx
+            if isPureFFA or entry.team_raw < 0 then
+                entry.team_label = "FFA"
             else
-                overflowList[#overflowList + 1] = entry
+                entry.team_label = "Team " .. tostring(bIdx)
             end
+            AssignSlot(entry, idx)
         end
     else
+        local team1List = {}
+        local team2List = {}
+        local otherList = {}
+
         for _, entry in ipairs(active) do
             if team2Raw ~= nil and entry.team_raw == team2Raw then
                 entry.team_bucket = 2
@@ -383,43 +461,36 @@ function Slots.Refresh(ctx)
             else
                 entry.team_bucket = 1
                 entry.team_label = "Team 1"
-                overflowList[#overflowList + 1] = entry
+                otherList[#otherList + 1] = entry
             end
         end
+
         table.sort(team1List, ComparePlayerEntries)
         table.sort(team2List, ComparePlayerEntries)
-        table.sort(overflowList, ComparePlayerEntries)
-    end
+        table.sort(otherList, ComparePlayerEntries)
 
-    local slotMap = {}
-    local extra = {}
-
-    for i, entry in ipairs(team1List) do
-        if i <= 4 then
-            entry.slot = i
-            slotMap[i] = entry
+        local useClassic4v4 = (#active <= 8) and (#team1List <= 4) and (#team2List <= 4) and (#otherList == 0)
+        if useClassic4v4 then
+            for i, entry in ipairs(team1List) do
+                AssignSlot(entry, i)
+            end
+            for i, entry in ipairs(team2List) do
+                AssignSlot(entry, 4 + i)
+            end
         else
-            extra[#extra + 1] = entry
-        end
-    end
-
-    for i, entry in ipairs(team2List) do
-        if i <= 4 then
-            local s = 4 + i
-            entry.slot = s
-            slotMap[s] = entry
-        else
-            extra[#extra + 1] = entry
-        end
-    end
-
-    for _, entry in ipairs(overflowList) do extra[#extra + 1] = entry end
-    for _, entry in ipairs(extra) do
-        for s = 1, 8 do
-            if not slotMap[s] then
-                entry.slot = s
-                slotMap[s] = entry
-                break
+            -- Sequential team fill across 8-slot banks (no cap! 8v8 -> T1 [1]-[8], T2 [C1]-[C8])
+            local nextSlot = 1
+            for _, entry in ipairs(team1List) do
+                AssignSlot(entry, nextSlot)
+                nextSlot = nextSlot + 1
+            end
+            for _, entry in ipairs(team2List) do
+                AssignSlot(entry, nextSlot)
+                nextSlot = nextSlot + 1
+            end
+            for _, entry in ipairs(otherList) do
+                AssignSlot(entry, nextSlot)
+                nextSlot = nextSlot + 1
             end
         end
     end
@@ -434,6 +505,8 @@ function Slots.Refresh(ctx)
     end
 
     ctx.state.slots = slotMap
+    ctx.state.slot_order = slotOrder
+    ctx.state.max_slot = maxSlot
     ctx.state.players_by_addr = byAddr
     ctx.state.players_by_pawn_addr = byPawnAddr
     ctx.state.active_players = active
@@ -448,7 +521,11 @@ end
 function Slots.GetSlot(ctx, slotNum)
     local n = tonumber(slotNum)
     if not n then return nil end
-    return (ctx.state.slots or {})[n]
+    return (ctx.state.slots or {})[math.floor(n)]
+end
+
+function Slots.GetOrderedSlots(ctx)
+    return ctx.state.slot_order or {}
 end
 
 function Slots.FindEntryByPawn(ctx, pawn)
@@ -464,74 +541,110 @@ function Slots.FindEntryByPawn(ctx, pawn)
     return nil
 end
 
+function Slots.FindEntryByPS(ctx, ps)
+    local Core = ctx.Core
+    if not Core.IsValidObj(ps) then return nil end
+    return (ctx.state.players_by_addr or {})[Core.GetAddressKey(ps)]
+end
+
 function Slots.FindByQuery(ctx, query)
     local Core = ctx.Core
     local q = Core.Trim(tostring(query or ""))
     if #q == 0 then return nil, "Empty target." end
 
-    local numStr = q:match("^#?(%d+)$")
-    if numStr then
-        local n = tonumber(numStr)
-        local entry = Slots.GetSlot(ctx, n)
+    local parsedSlot = Slots.ParseSlotQuery(q)
+    if parsedSlot then
+        local entry = Slots.GetSlot(ctx, parsedSlot)
         if entry then return entry, nil end
-        return nil, string.format("No player assigned to slot [%s].", numStr)
+        return nil, string.format("No player assigned to slot [%s] (#%d).",
+            Slots.FormatSlotLabel(parsedSlot), parsedSlot)
     end
 
     local qLow = q:lower()
-    local active = ctx.state.active_players or {}
-    for _, entry in ipairs(active) do
+    local ordered = ctx.state.slot_order or ctx.state.active_players or {}
+    for _, entry in ipairs(ordered) do
         if entry.base_name_lower == qLow then return entry, nil end
     end
-    for _, entry in ipairs(active) do
+    for _, entry in ipairs(ordered) do
         if entry.base_name_lower:sub(1, #qLow) == qLow then return entry, nil end
     end
-    for _, entry in ipairs(active) do
+    for _, entry in ipairs(ordered) do
         if entry.base_name_lower:find(qLow, 1, true) ~= nil then return entry, nil end
     end
 
     return nil, string.format("No active player matching '%s'.", q)
 end
 
---------------------------------------------------------------------------------
--- 3. Non-Duplicating [1]-[8] Prefixes (GameMode::ChangeName / SetPlayerName + Deep UMG Walk)
---------------------------------------------------------------------------------
-
-local function ApplyPlayerStateName(ctx, ps, newName)
+--- Prints the team-grouped roster with exact `[1]`, `[C1]`, `[A1]`, `[25]` prefixes via Core.ChatLocal.
+function Slots.PrintRoster(ctx, teamFilter)
     local Core = ctx.Core
-    if not Core.IsValidObj(ps) or type(newName) ~= "string" or #newName == 0 then return false end
-    local cur = Core.GetPlayerNameSafe(ps)
-    if cur == newName then return true end
+    Slots.Refresh(ctx)
+    local ordered = Slots.GetOrderedSlots(ctx)
+    if #ordered == 0 then
+        ctx.Feedback("No active players in match.")
+        return
+    end
 
-    -- 1) Listen-Server Host path (proven by BotChatter: updates Scoreboard, HUD, Killfeed, & Nameplates natively!)
-    local gm = ctx.Engine:GetGameMode(false)
-    if Core.IsValidObj(gm) then
-        local ctrl = Slots.ResolveControllerForPS(Core, ps)
-        if Core.IsValidObj(ctrl) then
-            if Core.SafeCall(gm, "ChangeName", ctrl, newName, true) then
-                return true
+    local filterNum = tonumber(teamFilter)
+    local groups = {}
+    local groupOrder = {}
+    for _, entry in ipairs(ordered) do
+        local include = true
+        if filterNum then
+            include = (entry.team_bucket == filterNum)
+        end
+        if include then
+            local key = entry.team_label or ("Team " .. tostring(entry.team_bucket or 1))
+            if not groups[key] then
+                groups[key] = {}
+                groupOrder[#groupOrder + 1] = key
             end
+            local deadTag = entry.is_alive and "" or "*"
+            groups[key][#groups[key] + 1] = string.format("[%s] %s%s", entry.slot_label, entry.base_name, deadTag)
         end
     end
 
-    -- 2) Client-side APlayerState::SetPlayerName + OnRep_PlayerName
-    if Core.SafeCall(ps, "SetPlayerName", newName) then
-        Core.SafeCall(ps, "OnRep_PlayerName")
-        return true
+    if #groupOrder == 0 then
+        ctx.Feedback("No players found for Team " .. tostring(teamFilter) .. ".")
+        return
     end
 
-    -- 3) Direct PlayerNamePrivate property write + OnRep_PlayerName
-    if Core.SafeSet(ps, "PlayerNamePrivate", newName) then
-        Core.SafeCall(ps, "OnRep_PlayerName")
-        return true
+    -- Emit concise lines per team (chunking every 8 players so 12v12 stays clean in chat)
+    for _, gName in ipairs(groupOrder) do
+        local items = groups[gName]
+        local idx = 1
+        while idx <= #items do
+            local chunk = {}
+            local endIdx = math.min(#items, idx + 7)
+            for j = idx, endIdx do
+                chunk[#chunk + 1] = items[j]
+            end
+            local header = (idx == 1) and (gName .. ": ") or (gName .. " (cont.): ")
+            Core.ChatLocal("BetterSpectator", header .. table.concat(chunk, " | "))
+            idx = endIdx + 1
+        end
     end
-
-    return false
 end
 
---- Deep O(1) SceneManager walk (ZERO FindAllOf!) that descends into ALL UserWidgets
---- inside active in-game HUD, Spectator, and Scoreboard scenes so TXT_Name / PlayerNameText
---- / MatchStatusVM are reliably discovered even when nested inside layout wrappers.
-local function CollectSceneWidgetsO1(ctx, forceRescan)
+--------------------------------------------------------------------------------
+-- 4. O(1) SceneManager UI Discovery (Prefixes, Overlays, KillFeed, Objectives)
+--------------------------------------------------------------------------------
+
+local function IsWidgetVisible(Core, w)
+    if not Core.IsValidObj(w) then return false end
+    local okV, vis = Core.SafeCall(w, "GetVisibility")
+    if okV and type(vis) == "number" then
+        -- 1 = Collapsed, 2 = Hidden
+        return vis ~= 1 and vis ~= 2
+    end
+    local prop = Core.SafeGet(w, "Visibility")
+    if type(prop) == "number" then
+        return prop ~= 1 and prop ~= 2
+    end
+    return true
+end
+
+function Slots.CollectSceneWidgetsO1(ctx, forceRescan)
     local Core = ctx.Core
     local pc = ctx.GetLocalPC()
     if not Core.IsValidObj(pc) then return nil end
@@ -546,7 +659,7 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
     local now = os.clock()
     local cache = ctx.state.ui_cache
 
-    if not forceRescan and cache.root_addr == rootAddr and (now - (cache.last_scan or 0)) < 3.0 then
+    if not forceRescan and cache.root_addr == rootAddr and (now - (cache.last_scan or 0)) < 8.0 then
         return cache
     end
 
@@ -555,13 +668,22 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
     cache.name_widgets = {}
     cache.text_widgets = {}
     cache.player_vms = {}
+    cache.match_player_vms_by_ps = {}
+    cache.match_status_vm = nil
+    cache.spectator_vm = nil
+    cache.killfeed_list = nil
     cache.world_indicators = {}
+    cache.objective_indicator_vms = {}
+    cache.capture_point_vms = {}
+    cache.capture_point_container_vm = nil
+    cache.pause_stacks = {}
+    cache.popup_stacks = {}
     cache.chat_widget = nil
 
     local seenScenes = {}
     local seenWidgets = {}
     local visitedCount = 0
-    local MAX_WIDGETS = 900 -- safety cap to guarantee <1ms even on massive widget trees
+    local MAX_WIDGETS = 1400
 
     local function IsTemplateFullName(full)
         if full:find("Default__", 1, true) ~= nil
@@ -574,7 +696,6 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
     end
 
     local function IsRelevantNameTextBlock(full)
-        -- Filter out high-volume non-player-name HUD text blocks (ammo, timers, damage, chat, etc.)
         if full:find("WBP_TextChat", 1, true)
             or full:find("Timer", 1, true)
             or full:find("Ammo", 1, true)
@@ -600,13 +721,9 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
 
         local full = Core.GetObjFullName(widget)
         if IsTemplateFullName(full) then return end
+        if full:find("WBP_TextChatEntry", 1, true) then return end
 
-        -- Skip chat entry rows so we don't accidentally prefix chat log messages
-        if full:find("WBP_TextChatEntry", 1, true) then
-            return
-        end
-
-        -- Capture live TextChat widget for O(1) focus detection
+        -- Live TextChat widget
         if not Core.IsValidObj(cache.chat_widget)
             and full:find("WBP_TextChat", 1, true)
             and not full:find("WBP_TextChatInput", 1, true)
@@ -614,13 +731,37 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
             cache.chat_widget = widget
             return
         end
-
         local tcw = Core.SafeGet(widget, "TextChatWidget")
         if Core.IsValidObj(tcw) and not Core.IsValidObj(cache.chat_widget) then
             cache.chat_widget = tcw
         end
 
-        -- Capture UPortalWarsUIWorldIndicatorsHUDWidget -> AllWorldIndicators (overhead player nameplates!)
+        -- KillFeed list widget (UPortalWarsUIGameKillFeedHUDWidget -> GameKillFeedEntries)
+        if not Core.IsValidObj(cache.killfeed_list) then
+            local kfList = Core.SafeGet(widget, "GameKillFeedEntries")
+            if Core.IsValidObj(kfList) then
+                cache.killfeed_list = kfList
+            end
+        end
+
+        -- SpectatorVM (UPortalWarsUISpectatorViewModel -> KillerPlayerVM, SpectatedPlayerVM)
+        if not Core.IsValidObj(cache.spectator_vm) then
+            local svm = Core.SafeGet(widget, "SpectatorVM") or Core.SafeGet(widget, "CachedSpectatorVM")
+            if Core.IsValidObj(svm) then
+                cache.spectator_vm = svm
+            end
+        end
+
+        -- CapturePointContainerVM (Hotzone / Domination / KOTH / Tug of War active hills!)
+        if not Core.IsValidObj(cache.capture_point_container_vm) then
+            local cpc = Core.SafeGet(widget, "CachedCapturePointContainer")
+                or Core.SafeGet(widget, "CapturePointContainerVM")
+            if Core.IsValidObj(cpc) then
+                cache.capture_point_container_vm = cpc
+            end
+        end
+
+        -- World Indicators (Player overhead nameplates + Splitball / Bomb / CapturePoint / Objective VMs)
         local allInds = Core.SafeGet(widget, "AllWorldIndicators")
         if allInds then
             for _, entry in ipairs(Core.SnapshotTArray(allInds)) do
@@ -628,37 +769,40 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
                     local indW = Core.SafeGet(entry, "Widget")
                     local indVM = Core.SafeGet(entry, "ViewModel")
                     if Core.IsValidObj(indW) and not Core.IsTemplateWidget(indW) then
-                        local okP, isPlayerInd = pcall(function()
-                            return indW:IsA("/Script/PortalWarsUI.PortalWarsUIPlayerWorldIndicatorWidget")
-                        end)
-                        if not (okP and isPlayerInd) and Core.IsValidObj(indVM) then
-                            local okV, isPlayerVM = pcall(function()
-                                return indVM:IsA("/Script/PortalWarsUI.PortalWarsUIPlayerIndicatorViewModel")
-                            end)
-                            if okV and isPlayerVM then isPlayerInd = true end
+                        local isPlayerInd = Core.IsA(indW, "/Script/PortalWarsUI.PortalWarsUIPlayerWorldIndicatorWidget")
+                        if not isPlayerInd and Core.IsValidObj(indVM) then
+                            isPlayerInd = Core.IsA(indVM, "/Script/PortalWarsUI.PortalWarsUIPlayerIndicatorViewModel")
                         end
                         if isPlayerInd then
                             cache.world_indicators[Core.GetAddressKey(indW)] = {
                                 widget = indW,
                                 vm = Core.IsValidObj(indVM) and indVM or nil,
                             }
+                        elseif Core.IsValidObj(indVM) then
+                            local vmAddr = Core.GetAddressKey(indVM)
+                            if Core.IsA(indVM, "/Script/PortalWarsSplitball.PortalWarsUISplitballIndicatorViewModel")
+                                or Core.IsA(indVM, "/Script/PortalWarsFirecracker.PortalWarsUIBombIndicatorViewModel")
+                                or Core.IsA(indVM, "/Script/PortalWarsFirecracker.PortalWarsUIBombPlantZoneIndicatorViewModel")
+                                or Core.IsA(indVM, "/Script/PortalWarsUI.PortalWarsUIObjectivePickupIndicatorViewModel")
+                            then
+                                cache.objective_indicator_vms[vmAddr] = indVM
+                            elseif Core.IsA(indVM, "/Script/PortalWarsCapturePoints.PortalWarsUICapturePointIndicatorViewModel") then
+                                cache.capture_point_vms[vmAddr] = indVM
+                            end
                         end
                     end
                 end
             end
         end
 
-        -- Also capture standalone UPortalWarsUIPlayerWorldIndicatorWidget instances directly
-        local okPI, isDirectPlayerInd = pcall(function()
-            return widget:IsA("/Script/PortalWarsUI.PortalWarsUIPlayerWorldIndicatorWidget")
-        end)
-        if okPI and isDirectPlayerInd then
+        if Core.IsA(widget, "/Script/PortalWarsUI.PortalWarsUIPlayerWorldIndicatorWidget") then
             cache.world_indicators[wAddr] = cache.world_indicators[wAddr] or { widget = widget, vm = nil }
         end
 
-        -- Capture MatchStatusVM (Scoreboard & Top Team Bar ViewModel)
+        -- MatchStatusVM (Scoreboard, Team Scores, InventoryVM & InGameStatsVM per player!)
         local msVM = Core.SafeGet(widget, "MatchStatusVM")
         if Core.IsValidObj(msVM) then
+            cache.match_status_vm = msVM
             local tArr = Core.SafeGet(msVM, "TeamVMs")
             if tArr then
                 for _, tvm in ipairs(Core.SnapshotTArray(tArr)) do
@@ -669,8 +813,11 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
                                 if Core.IsValidObj(mpvm) then
                                     local pvm = Core.SafeGet(mpvm, "PlayerVM")
                                     local ips = Core.SafeGet(mpvm, "InternalPlayerState")
-                                    if Core.IsValidObj(pvm) and Core.IsValidObj(ips) then
-                                        cache.player_vms[Core.GetAddressKey(pvm)] = { pvm = pvm, ps = ips }
+                                    if Core.IsValidObj(ips) then
+                                        cache.match_player_vms_by_ps[Core.GetAddressKey(ips)] = mpvm
+                                        if Core.IsValidObj(pvm) then
+                                            cache.player_vms[Core.GetAddressKey(pvm)] = { pvm = pvm, ps = ips }
+                                        end
                                     end
                                 end
                             end
@@ -680,7 +827,7 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
             end
         end
 
-        -- Capture WBP_PlayerNameAndClan (TXT_Name & TXT_Name_Outline)
+        -- WBP_PlayerNameAndClan & WBP_InWorldPlayerHeader
         local txtName = Core.SafeGet(widget, "TXT_Name")
         if Core.IsValidObj(txtName) then
             local txtOutline = Core.SafeGet(widget, "TXT_Name_Outline")
@@ -690,7 +837,6 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
             }
         end
 
-        -- Capture WBP_InWorldPlayerHeader (PlayerNameText)
         local pNameTxt = Core.SafeGet(widget, "PlayerNameText")
         if Core.IsValidObj(pNameTxt) then
             cache.name_widgets[#cache.name_widgets + 1] = {
@@ -699,7 +845,6 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
             }
         end
 
-        -- Capture direct TextBlock / RichTextBlock widgets (filtered to player-name candidates)
         if full:find("TextBlock", 1, true) then
             if IsRelevantNameTextBlock(full) then
                 cache.text_widgets[#cache.text_widgets + 1] = widget
@@ -707,7 +852,6 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
             return
         end
 
-        -- Descend into WidgetTree.AllWidgets of UserWidgets
         local wt = Core.SafeGet(widget, "WidgetTree")
         if Core.IsValidObj(wt) then
             local allW = Core.SafeGet(wt, "AllWidgets")
@@ -730,6 +874,7 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
                                 or Core.SafeGet(child, "TXT_Name") ~= nil
                                 or Core.SafeGet(child, "PlayerNameText") ~= nil
                                 or Core.SafeGet(child, "MatchStatusVM") ~= nil
+                                or Core.SafeGet(child, "AllWorldIndicators") ~= nil
                                 or cFull:find("WBP_", 1, true)
                                 or cFull:find("SBP_", 1, true)
                             then
@@ -765,10 +910,18 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
     if layersArr then
         for _, layer in ipairs(Core.SnapshotTArray(layersArr)) do
             if Core.IsValidObj(layer) then
+                local lFull = Core.GetObjFullName(layer)
+                local isPauseLayer = lFull:find("PauseMenu", 1, true) ~= nil
+                local isPopupLayer = lFull:find("Layer.Popup", 1, true) ~= nil
                 local stacksArr = Core.SafeGet(layer, "SortedSceneStacks")
                 if stacksArr then
                     for _, stack in ipairs(Core.SnapshotTArray(stacksArr)) do
                         if Core.IsValidObj(stack) then
+                            if isPauseLayer then
+                                cache.pause_stacks[#cache.pause_stacks + 1] = stack
+                            elseif isPopupLayer then
+                                cache.popup_stacks[#cache.popup_stacks + 1] = stack
+                            end
                             local scenesArr = Core.SafeGet(stack, "SortedScenes")
                             if scenesArr then
                                 for _, scene in ipairs(Core.SnapshotTArray(scenesArr)) do
@@ -786,11 +939,71 @@ local function CollectSceneWidgetsO1(ctx, forceRescan)
 end
 
 function Slots.GetLiveTextChatWidget(ctx)
-    local cache = CollectSceneWidgetsO1(ctx, false)
+    local cache = Slots.CollectSceneWidgetsO1(ctx, false)
     if cache and ctx.Core.IsValidObj(cache.chat_widget) then
         return cache.chat_widget
     end
     return nil
+end
+
+--- O(1) check whether a Pause Menu, Settings Screen, or Modal Popup overlay is currently open.
+function Slots.IsPauseOrPopupOpen(ctx)
+    local Core = ctx.Core
+    local cache = Slots.CollectSceneWidgetsO1(ctx, false)
+    if not cache then return false end
+
+    local function HasVisibleScene(stacks)
+        for _, stack in ipairs(stacks or {}) do
+            if Core.IsValidObj(stack) then
+                local arr = Core.SafeGet(stack, "SortedScenes")
+                if arr and Core.GetTArrayCount(arr) ~= 0 then
+                    for _, sc in ipairs(Core.SnapshotTArray(arr)) do
+                        if Core.IsValidObj(sc) and not Core.IsTemplateWidget(sc) and IsWidgetVisible(Core, sc) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    if HasVisibleScene(cache.pause_stacks) then return true end
+    if HasVisibleScene(cache.popup_stacks) then return true end
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- 5. Non-Duplicating Unlimited Slot Prefixes & Overhead Nameplate Visuals
+--------------------------------------------------------------------------------
+
+local function ApplyPlayerStateName(ctx, ps, newName)
+    local Core = ctx.Core
+    if not Core.IsValidObj(ps) or type(newName) ~= "string" or #newName == 0 then return false end
+    local cur = Core.GetPlayerNameSafe(ps)
+    if cur == newName then return true end
+
+    local gm = ctx.Engine:GetGameMode(false)
+    if Core.IsValidObj(gm) then
+        local ctrl = Slots.ResolveControllerForPS(Core, ps)
+        if Core.IsValidObj(ctrl) then
+            if Core.SafeCall(gm, "ChangeName", ctrl, newName, true) then
+                return true
+            end
+        end
+    end
+
+    if Core.SafeCall(ps, "SetPlayerName", newName) then
+        Core.SafeCall(ps, "OnRep_PlayerName")
+        return true
+    end
+
+    if Core.SafeSet(ps, "PlayerNamePrivate", newName) then
+        Core.SafeCall(ps, "OnRep_PlayerName")
+        return true
+    end
+
+    return false
 end
 
 local function ApplyTextBlockPrefix(Core, tb, nameToSlot, touchedMap)
@@ -814,22 +1027,22 @@ local function ApplyTextBlockPrefix(Core, tb, nameToSlot, touchedMap)
     Core.SafeCall(tb, "SetText", Core.MakeFText(targetStr))
 end
 
---- Fast O(1) pass over already-cached scoreboard/HUD text widgets (safe for 200ms tick when Tab is pressed).
+--- Fast O(1) pass over already-cached scoreboard/HUD text widgets for ALL dynamic slots.
 function Slots.ApplyWidgetPrefixesFast(ctx)
     local Core = ctx.Core
+    if not ctx.state.is_spectating then return end
     if ctx.config.show_slot_prefixes == false or ctx.config.prefix_scoreboard_widgets == false then
         return
     end
-    local slotMap = ctx.state.slots or {}
+
     local nameToSlot = {}
-    for slotNum = 1, 8 do
-        local entry = slotMap[slotNum]
-        if entry and #entry.base_name > 0 and entry.base_name ~= "<Unknown>" then
-            nameToSlot[entry.base_name_lower] = slotNum
+    for _, entry in ipairs(ctx.state.slot_order or {}) do
+        if entry.slot and #entry.base_name > 0 and entry.base_name ~= "<Unknown>" then
+            nameToSlot[entry.base_name_lower] = entry.slot
         end
     end
 
-    local uiCache = CollectSceneWidgetsO1(ctx, false)
+    local uiCache = Slots.CollectSceneWidgetsO1(ctx, false)
     if not uiCache then return end
 
     for pvmAddr, rec in pairs(uiCache.player_vms or {}) do
@@ -862,12 +1075,11 @@ end
 
 function Slots.ApplyPrefixes(ctx, forceUiRescan)
     local Core = ctx.Core
-    local slotMap = ctx.state.slots or {}
+    if not ctx.state.is_spectating then return end
 
-    for slotNum = 1, 8 do
-        local entry = slotMap[slotNum]
-        if entry and Core.IsValidObj(entry.ps) and #entry.base_name > 0 and entry.base_name ~= "<Unknown>" then
-            local desired = Slots.FormatSlotName(slotNum, entry.base_name)
+    for _, entry in ipairs(ctx.state.slot_order or {}) do
+        if entry.slot and Core.IsValidObj(entry.ps) and #entry.base_name > 0 and entry.base_name ~= "<Unknown>" then
+            local desired = Slots.FormatSlotName(entry.slot, entry.base_name)
             if ctx.config.prefix_player_state ~= false then
                 local curName = Core.GetPlayerNameSafe(entry.ps)
                 if curName ~= desired then
@@ -884,24 +1096,24 @@ function Slots.ApplyPrefixes(ctx, forceUiRescan)
 
     if ctx.config.prefix_scoreboard_widgets ~= false then
         if forceUiRescan then
-            CollectSceneWidgetsO1(ctx, true)
+            Slots.CollectSceneWidgetsO1(ctx, true)
         end
         Slots.ApplyWidgetPrefixesFast(ctx)
     end
 end
 
---- Enlarges overhead player nameplates (`UPortalWarsUIPlayerWorldIndicatorWidget` &
---- `WBP_InWorldPlayerHeader`) by `player_name_scale` AND extends their visibility range
---- across the full map when X-Ray is enabled. Cleanly restores baselines on exit!
+--- Enlarges overhead player nameplates & extends visibility ONLY while actively spectating.
+--- Strictly records & restores `bIsRevealed` so enemy indicators never stay leaked in gameplay!
 function Slots.ApplyPlayerNameVisuals(ctx)
     local Core = ctx.Core
     if not ctx.state.is_spectating then return end
+    if ctx.IsActivelySpectating and not ctx.IsActivelySpectating() then return end
 
     local scale = math.max(0.75, math.min(2.5, tonumber(ctx.config.player_name_scale) or 1.35))
     local xrayOn = (ctx.state.xray_enabled == true)
     local xrayRange = math.max(50000.0, tonumber(ctx.config.xray_range) or 1000000.0)
 
-    local uiCache = CollectSceneWidgetsO1(ctx, false)
+    local uiCache = Slots.CollectSceneWidgetsO1(ctx, false)
     if not uiCache then return end
 
     ctx.state.scaled_indicators = ctx.state.scaled_indicators or {}
@@ -929,13 +1141,12 @@ function Slots.ApplyPlayerNameVisuals(ctx)
                     orig_fade = origFade,
                     orig_los = origLOS,
                     orig_far_fade = origFarFade,
-                    orig_out_start = type(origOutStart) == "number" and origOutStart or nil,
-                    orig_out_end = type(origOutEnd) == "number" and origOutEnd or nil,
+                    orig_out_start = (type(origOutStart) == "number" and origOutStart < 40000.0) and origOutStart or nil,
+                    orig_out_end = (type(origOutEnd) == "number" and origOutEnd < 40000.0) and origOutEnd or nil,
                 }
                 ctx.state.scaled_indicators[addr] = saved
             end
 
-            -- Only write scale/fade properties when newly seen or when scale/xray state actually changed!
             if saved.applied_scale ~= scale or saved.applied_xray ~= xrayOn then
                 saved.applied_scale = scale
                 saved.applied_xray = xrayOn
@@ -975,10 +1186,12 @@ function Slots.ApplyPlayerNameVisuals(ctx)
             if not savedVM then
                 local origMaxDist = Core.SafeGet(indVM, "MaxVisibleDistanceForEnemy")
                 local origAimDist = Core.SafeGet(indVM, "EnemyAimedAtVisibilityDistance")
+                local origRevealed = IsTruthyFlag(Core.SafeGet(indVM, "bIsRevealed"))
                 savedVM = {
                     vm = indVM,
-                    orig_max_dist = type(origMaxDist) == "number" and origMaxDist or nil,
-                    orig_aim_dist = type(origAimDist) == "number" and origAimDist or nil,
+                    orig_max_dist = (type(origMaxDist) == "number" and origMaxDist < 40000.0) and origMaxDist or 3500.0,
+                    orig_aim_dist = (type(origAimDist) == "number" and origAimDist < 40000.0) and origAimDist or 6000.0,
+                    orig_revealed = origRevealed,
                 }
                 ctx.state.scaled_indicator_vms[vmAddr] = savedVM
             end
@@ -986,18 +1199,19 @@ function Slots.ApplyPlayerNameVisuals(ctx)
             if savedVM.applied_xray ~= xrayOn then
                 savedVM.applied_xray = xrayOn
                 if xrayOn then
+                    ctx.state.xray_dirty = true
                     Core.SafeSet(indVM, "MaxVisibleDistanceForEnemy", xrayRange)
                     Core.SafeSet(indVM, "EnemyAimedAtVisibilityDistance", xrayRange)
                     SafeSetBool(Core, indVM, "bIsRevealed", true)
                 else
-                    if savedVM.orig_max_dist then Core.SafeSet(indVM, "MaxVisibleDistanceForEnemy", savedVM.orig_max_dist) end
-                    if savedVM.orig_aim_dist then Core.SafeSet(indVM, "EnemyAimedAtVisibilityDistance", savedVM.orig_aim_dist) end
+                    Core.SafeSet(indVM, "MaxVisibleDistanceForEnemy", savedVM.orig_max_dist)
+                    Core.SafeSet(indVM, "EnemyAimedAtVisibilityDistance", savedVM.orig_aim_dist)
+                    SafeSetBool(Core, indVM, "bIsRevealed", false)
                 end
             end
         end
     end
 
-    -- Also scale standalone in-world/spectator header name widgets (skip scoreboard tables; dirty-checked!)
     for _, nw in ipairs(uiCache.name_widgets or {}) do
         if Core.IsValidObj(nw.txt) then
             local nAddr = Core.GetAddressKey(nw.txt)
@@ -1049,8 +1263,10 @@ function Slots.RestorePlayerNameVisuals(ctx)
 
     for addr, savedVM in pairs(ctx.state.scaled_indicator_vms or {}) do
         if Core.IsValidObj(savedVM.vm) then
-            if savedVM.orig_max_dist then Core.SafeSet(savedVM.vm, "MaxVisibleDistanceForEnemy", savedVM.orig_max_dist) end
-            if savedVM.orig_aim_dist then Core.SafeSet(savedVM.vm, "EnemyAimedAtVisibilityDistance", savedVM.orig_aim_dist) end
+            Core.SafeSet(savedVM.vm, "MaxVisibleDistanceForEnemy", savedVM.orig_max_dist or 3500.0)
+            Core.SafeSet(savedVM.vm, "EnemyAimedAtVisibilityDistance", savedVM.orig_aim_dist or 6000.0)
+            -- Always clear our forced spectator reveal flag on exit!
+            SafeSetBool(Core, savedVM.vm, "bIsRevealed", false)
         end
         ctx.state.scaled_indicator_vms[addr] = nil
     end

@@ -18,13 +18,15 @@
       "align_x": "left",
       "align_y": "top",
       "offset_x": 36.0,
-      "offset_y": 24.0
+      "offset_y": 24.0,
+      "width": 530.0
     },
     "loadout": {
       "align_x": "right",
       "align_y": "center",
       "offset_x": 0.0,
-      "offset_y": 0.0
+      "offset_y": 0.0,
+      "width": 842.0
     },
     "ingame": {
       "align_x": "left",
@@ -36,11 +38,29 @@
       "align_x": "right",
       "align_y": "center",
       "offset_x": 0.0,
-      "offset_y": 0.0
+      "offset_y": 0.0,
+      "width": 540.0
     }
   },
-  "enable_reload_hotkey": true,
-  "reload_hotkey": "F9",
+  "input_history": {
+    "enabled": true,
+    "max_entries": 100,
+    "persist": true,
+    "deduplicate": true,
+    "file": "sent_history.json"
+  },
+  "chat_log": {
+    "enabled": true,
+    "max_entries": 500,
+    "auto_restore": true,
+    "restore_count": 15,
+    "restore_notify": false,
+    "show_timestamps": true,
+    "record_local_mod_replies": true,
+    "write_text_log": true,
+    "json_file": "chat_history.json",
+    "text_file": "chat_log.txt"
+  },
   "poll_interval_ms": 250,
   "debug_logging": false
 }

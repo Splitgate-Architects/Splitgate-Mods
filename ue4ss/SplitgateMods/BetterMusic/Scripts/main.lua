@@ -21,9 +21,9 @@
 --      reversible `BP_Settings_Audio` Music Volume) — SFX/footsteps untouched!
 --   6) Strict O(1) GameThread polling (`Core.LoopGameThread`, ZERO `FindAllOf`
 --      in idle/gameplay loops).
---   7) Hotkeys (`N` skip, `F6` cycle pack, `F8` reload/rescan), O(1) Chat
---      Commands (`!music classic|modern|off|skip|pack|vol|packs|status|rescan`),
---      and Console Commands (`bettermusic_inspect`, `bettermusic_reload`, ...).
+--   7) Hotkeys (`F1` skip, `F2` cycle pack, `F3` pause/resume), Reborn Core
+--      Slash Commands (`/music ...`), `/reload BetterMusic` (`F10`),
+--      `/inspect BetterMusic`, and local-only chat feedback (`Core.ChatLocal`).
 -- ============================================================================
 
 local MOD_NAME = "BetterMusic"
@@ -78,10 +78,9 @@ local DEFAULT_CONFIG = {
     mute_vanilla_music = true,
     vanilla_mute_method = "both", -- "both" | "wwise" | "settings"
     enable_hotkeys = true,
-    skip_hotkey = "N",
-    cycle_pack_hotkey = "F6",
-    reload_hotkey = "F8",
-    chat_command_prefix = "!",
+    skip_hotkey = "F1",
+    cycle_pack_hotkey = "F2",
+    pause_hotkey = "F3",
     show_now_playing_hud = true,
     show_ingame_track_toast = true,
     poll_interval_ms = 350,
@@ -90,6 +89,7 @@ local DEFAULT_CONFIG = {
 
 local Config = {}
 local ConfigRev = 0
+local LastError = nil
 local EngineCtx = Core.CreateEngineContext(Log)
 
 -- Daemon IPC state
@@ -151,7 +151,7 @@ local Cached = {
     triedAudioSettingScan = false,
 
     -- SceneRoot cache (rebuilt ONLY when SceneRoot address changes!)
-    rootAddr = "",
+    rootAddr = 0,
     root = nil,
     isFrontEnd = false,
     mainMenu = nil,
@@ -161,23 +161,31 @@ local Cached = {
     textChatVM = nil,
 
     -- Match Post-Match cache
-    lastGsAddr = "",
+    lastGsAddr = 0,
     mvpComp = nil,
+    mvpClass = nil,
+    triedMvpClass = false,
+    lastPostMatchProbeAt = 0.0,
+    lastMatchSubState = "in_match",
 
-    -- PlayerDataSubsystem for O(1) in-match chat commands
-    playerDataSub = nil,
-    chatVmAddr = "",
-    lastChatCount = 0,
-    seenChatEntries = {},
+    -- Negative one-shot StaticFindObject caches
+    triedAudioAssets = {},
+    classByPath = {},
 }
+
+-- Cached FName constants (zero per-call FName allocations)
+local FNAME_DEBUG_MUSIC = nil
+local FNAME_MUTE = nil
+local FNAME_NEUTRAL = nil
 
 -- Vanilla music mute state
 local VanillaMute = {
     active = false,
     originalMusicVol = nil, -- saved before setting to 0 so !music off restores cleanly
     lastMasterScale = 1.0,
-    lastAppliedGsAddr = "",
+    lastAppliedGsAddr = 0,
     lastMuteReapplyAt = -10.0,
+    needReassert = false,
 }
 
 -- Game state tracking
@@ -286,6 +294,27 @@ end
 
 local function LoadConfig()
     Config = Core.LoadJsonConfig(MOD_DIR .. "config.json", DEFAULT_CONFIG, Log)
+    local migrated = false
+    if type(Config.skip_hotkey) == "string" and Config.skip_hotkey:upper() == "N" then
+        Config.skip_hotkey = "F1"
+        migrated = true
+    end
+    if type(Config.cycle_pack_hotkey) == "string" and Config.cycle_pack_hotkey:upper() == "F6" then
+        Config.cycle_pack_hotkey = "F2"
+        migrated = true
+    end
+    if Config.pause_hotkey == nil then
+        Config.pause_hotkey = "F3"
+        migrated = true
+    end
+    if Config.reload_hotkey ~= nil then
+        Config.reload_hotkey = nil
+        migrated = true
+    end
+    if Config.chat_command_prefix ~= nil then
+        Config.chat_command_prefix = nil
+        migrated = true
+    end
     Config.mode = NormalizeMode(Config.mode)
     Config.active_packs = GetActivePacksArray()
     Config.menu_packs = NormalizePacksArray(Config.menu_packs, false)
@@ -295,6 +324,15 @@ local function LoadConfig()
     Config.fade_ms = math.floor(Clamp(Config.fade_ms, 0, 5000))
     ConfigRev = ConfigRev + 1
     SyncSharedState()
+    if migrated then
+        local okW, errW = Core.WriteJsonFile(MOD_DIR .. "config.json", Config)
+        if okW then
+            Log("Migrated legacy BetterMusic hotkeys/config -> skip=F1, pack=F2, pause=F3 (reload handled by F10 / /reload).")
+            Core.RecordEvent(MOD_NAME, "Migrated legacy config keys to Phase 1 defaults")
+        else
+            Log("WARNING: Could not persist migrated config.json: " .. tostring(errW))
+        end
+    end
 end
 
 local function SaveConfig()
@@ -318,10 +356,9 @@ local function SaveConfig()
         mute_vanilla_music = Config.mute_vanilla_music ~= false,
         vanilla_mute_method = tostring(Config.vanilla_mute_method or "both"),
         enable_hotkeys = Config.enable_hotkeys ~= false,
-        skip_hotkey = tostring(Config.skip_hotkey or "N"),
-        cycle_pack_hotkey = tostring(Config.cycle_pack_hotkey or "F6"),
-        reload_hotkey = tostring(Config.reload_hotkey or "F8"),
-        chat_command_prefix = tostring(Config.chat_command_prefix or "!"),
+        skip_hotkey = tostring(Config.skip_hotkey or ""),
+        cycle_pack_hotkey = tostring(Config.cycle_pack_hotkey or ""),
+        pause_hotkey = tostring(Config.pause_hotkey or ""),
         show_now_playing_hud = Config.show_now_playing_hud ~= false,
         show_ingame_track_toast = Config.show_ingame_track_toast ~= false,
         poll_interval_ms = math.floor(Clamp(Config.poll_interval_ms, 150, 2000)),
@@ -518,7 +555,7 @@ local function LoadTracksIndexFromDisk()
     SyncSharedState()
 
     if #newTracks == 0 then
-        Log("Music scan complete: 0 audio files found in SplitgateMods/BetterMusic/music/. Drop .mp3 packs into subfolders (e.g. music/Splitgate 1/) and run '!music rescan' or press " .. tostring(Config.reload_hotkey or "F8") .. ".")
+        Log("Music scan complete: 0 audio files found in SplitgateMods/BetterMusic/music/. Drop .mp3 packs into subfolders (e.g. music/Splitgate 1/) and run '/music rescan' or press F9.")
     else
         local summary = {}
         for _, pn in ipairs(packNames) do
@@ -731,8 +768,18 @@ local function GetGameInstanceSubsystemO1(cacheField, classPath)
     local subLib = GetSubsystemLib()
     local ctx = Core.GetLocalPlayerController(false) or GetGameInstanceO1()
     if not Core.IsValidObj(subLib) or not Core.IsValidObj(ctx) then return nil end
-    local okC, cls = pcall(StaticFindObject, classPath)
-    if not (okC and Core.IsValidObj(cls)) then return nil end
+    local cls = Cached.classByPath[classPath]
+    if cls == false then return nil end
+    if not Core.IsValidObj(cls) then
+        local okC, c = pcall(StaticFindObject, classPath)
+        if okC and Core.IsValidObj(c) then
+            cls = c
+            Cached.classByPath[classPath] = c
+        else
+            Cached.classByPath[classPath] = false
+            return nil
+        end
+    end
     local okS, sub = Core.SafeCall(subLib, "GetGameInstanceSubsystem", ctx, cls)
     if okS and Core.IsValidObj(sub) then
         Cached[cacheField] = sub
@@ -742,27 +789,34 @@ local function GetGameInstanceSubsystemO1(cacheField, classPath)
 end
 
 local function ResolveAudioAssetsO1()
-    if not Core.IsValidObj(Cached.akStatics) then
+    local tried = Cached.triedAudioAssets
+    if not Core.IsValidObj(Cached.akStatics) and not tried.akStatics then
+        tried.akStatics = true
         local ok, obj = pcall(StaticFindObject, "/Script/AkAudio.Default__AkGameplayStatics")
         if ok and Core.IsValidObj(obj) then Cached.akStatics = obj end
     end
-    if not Core.IsValidObj(Cached.debugMusicMute) then
+    if not Core.IsValidObj(Cached.debugMusicMute) and not tried.debugMusicMute then
+        tried.debugMusicMute = true
         local ok, obj = pcall(StaticFindObject, "/Game/Audio/WwiseAudio/States/Default_Work_Unit/DebugMixStates/DebugMusic/DebugMusic-Mute.DebugMusic-Mute")
         if ok and Core.IsValidObj(obj) then Cached.debugMusicMute = obj end
     end
-    if not Core.IsValidObj(Cached.debugMusicNeutral) then
+    if not Core.IsValidObj(Cached.debugMusicNeutral) and not tried.debugMusicNeutral then
+        tried.debugMusicNeutral = true
         local ok, obj = pcall(StaticFindObject, "/Game/Audio/WwiseAudio/States/Default_Work_Unit/DebugMixStates/DebugMusic/DebugMusic-Neutral.DebugMusic-Neutral")
         if ok and Core.IsValidObj(obj) then Cached.debugMusicNeutral = obj end
     end
-    if not Core.IsValidObj(Cached.audioMusicDef) then
+    if not Core.IsValidObj(Cached.audioMusicDef) and not tried.audioMusicDef then
+        tried.audioMusicDef = true
         local ok, obj = pcall(StaticFindObject, "/Game/Settings/Audio/BP_Settings_Audio.Default__BP_Settings_Audio_C:Music Volume Setting")
         if ok and Core.IsValidObj(obj) then Cached.audioMusicDef = obj end
     end
-    if not Core.IsValidObj(Cached.audioMusicValCDO) then
+    if not Core.IsValidObj(Cached.audioMusicValCDO) and not tried.audioMusicValCDO then
+        tried.audioMusicValCDO = true
         local ok, obj = pcall(StaticFindObject, "/Game/Settings/Audio/BP_Settings_Audio.Default__BP_Settings_Audio_C:Music Volume Setting.Music Volume")
         if ok and Core.IsValidObj(obj) then Cached.audioMusicValCDO = obj end
     end
-    if not Core.IsValidObj(Cached.audioMasterValCDO) then
+    if not Core.IsValidObj(Cached.audioMasterValCDO) and not tried.audioMasterValCDO then
+        tried.audioMasterValCDO = true
         local ok, obj = pcall(StaticFindObject, "/Game/Settings/Audio/BP_Settings_Audio.Default__BP_Settings_Audio_C:Master Volume Setting.Master Volume")
         if ok and Core.IsValidObj(obj) then Cached.audioMasterValCDO = obj end
     end
@@ -848,17 +902,22 @@ local function ApplyVanillaMusicMute(shouldMute, reason)
     -- 1) Wwise DebugMusic Mix State + Stop Event
     if useWwise then
         if Core.IsValidObj(Cached.akStatics) then
+            if FNAME_DEBUG_MUSIC == nil then
+                FNAME_DEBUG_MUSIC = FName("DebugMusic")
+                FNAME_MUTE = FName("Mute")
+                FNAME_NEUTRAL = FName("Neutral")
+            end
             if shouldMute then
                 if Core.IsValidObj(Cached.debugMusicMute) then
-                    Core.SafeCall(Cached.akStatics, "SetState", Cached.debugMusicMute, FName("DebugMusic"), FName("Mute"))
+                    Core.SafeCall(Cached.akStatics, "SetState", Cached.debugMusicMute, FNAME_DEBUG_MUSIC, FNAME_MUTE)
                 else
-                    Core.SafeCall(Cached.akStatics, "SetState", nil, FName("DebugMusic"), FName("Mute"))
+                    Core.SafeCall(Cached.akStatics, "SetState", nil, FNAME_DEBUG_MUSIC, FNAME_MUTE)
                 end
             else
                 if Core.IsValidObj(Cached.debugMusicNeutral) then
-                    Core.SafeCall(Cached.akStatics, "SetState", Cached.debugMusicNeutral, FName("DebugMusic"), FName("Neutral"))
+                    Core.SafeCall(Cached.akStatics, "SetState", Cached.debugMusicNeutral, FNAME_DEBUG_MUSIC, FNAME_NEUTRAL)
                 else
-                    Core.SafeCall(Cached.akStatics, "SetState", nil, FName("DebugMusic"), FName("Neutral"))
+                    Core.SafeCall(Cached.akStatics, "SetState", nil, FNAME_DEBUG_MUSIC, FNAME_NEUTRAL)
                 end
             end
         end
@@ -918,7 +977,7 @@ local function IsWidgetVisible(w)
 end
 
 local function ResetSceneCache()
-    Cached.rootAddr = ""
+    Cached.rootAddr = 0
     Cached.root = nil
     Cached.isFrontEnd = false
     Cached.mainMenu = nil
@@ -930,19 +989,25 @@ end
 
 local function RebuildSceneCache(root, hudFull)
     ResetSceneCache()
-    Cached.rootAddr = Core.GetAddressKey(root)
+    Cached.rootAddr = Core.GetAddress(root)
     Cached.root = root
     Cached.isFrontEnd = (hudFull:find("HUD_FrontEnd", 1, true) ~= nil)
         or (hudFull:find("FrontEndHUD", 1, true) ~= nil)
 
     local seen = {}
     local function VisitScene(scene, depth)
-        if depth > 4 or not Core.IsValidObj(scene) or Core.IsCDO(scene) then return end
-        local k = Core.GetAddressKey(scene)
-        if seen[k] then return end
+        if depth > 4 or not Core.IsValidObj(scene) then return end
+        local k = Core.GetAddress(scene)
+        if k == 0 or seen[k] then return end
         seen[k] = true
 
         local sFull = Core.GetObjFullName(scene)
+        if sFull:find("Default__", 1, true) ~= nil
+            or sFull:find("BlueprintGeneratedClass ", 1, true) ~= nil
+            or sFull:find("WidgetBlueprintGeneratedClass ", 1, true) ~= nil
+        then
+            return
+        end
         if sFull:find("WBP_S_MainMenu_C", 1, true) then
             Cached.mainMenu = scene
             local chatW = Core.SafeGet(scene, "WBP_TextChat")
@@ -1023,8 +1088,8 @@ local function DetectGameStateO1()
     local sm = Core.SafeGet(hud, "SceneManager")
     local root = Core.IsValidObj(sm) and Core.SafeGet(sm, "SceneRoot") or nil
     if Core.IsValidObj(root) then
-        local rAddr = Core.GetAddressKey(root)
-        if rAddr ~= Cached.rootAddr then
+        local rAddr = Core.GetAddress(root)
+        if rAddr ~= 0 and rAddr ~= Cached.rootAddr then
             RebuildSceneCache(root, Core.GetObjFullName(hud))
             Core.RunLuaGC(false)
             DebugLog("SceneRoot changed -> rebuilt O(1) scene cache (isFrontEnd=" .. tostring(Cached.isFrontEnd) .. ")")
@@ -1035,12 +1100,20 @@ local function DetectGameStateO1()
     local gs = EngineCtx:GetGameState(false)
     local isMatchGS = Core.IsValidObj(gs)
     if isMatchGS then
-        local gsAddr = Core.GetAddressKey(gs)
-        if gsAddr ~= Cached.lastGsAddr then
+        local gsAddr = Core.GetAddress(gs)
+        if gsAddr ~= 0 and gsAddr ~= Cached.lastGsAddr then
             Cached.lastGsAddr = gsAddr
             Cached.mvpComp = nil
+            Cached.lastPostMatchProbeAt = 0.0
+            Cached.lastMatchSubState = "in_match"
             Core.RunLuaGC(false)
         end
+
+        local nowProbe = os.clock()
+        if Cached.lastMatchSubState ~= "post_match" and (nowProbe - (Cached.lastPostMatchProbeAt or 0.0)) < 1.0 then
+            return Cached.lastMatchSubState
+        end
+        Cached.lastPostMatchProbeAt = nowProbe
 
         -- 2a) Post-Match check via CurrentExperienceBlock tag (proven in BetterUI stats_tracker.lua!)
         local expTagObj = Core.SafeGet(gs, "CurrentExperienceBlock")
@@ -1050,36 +1123,48 @@ local function DetectGameStateO1()
             or expTag:find("gameover", 1, true)
             or expTag:find("matchover", 1, true)
         then
+            Cached.lastMatchSubState = "post_match"
             return "post_match"
         end
 
         -- 2b) Post-Match check via cached GF1047ScoreMVPComponent
         if Cached.mvpComp == nil then
             Cached.mvpComp = false
-            local okCls, mvpClass = pcall(StaticFindObject, "/Script/GameFramework1047.GF1047ScoreMVPComponent")
-            if okCls and Core.IsValidObj(mvpClass) then
-                local okM, comp = Core.SafeCall(gs, "GetComponentByClass", mvpClass)
+            if not Core.IsValidObj(Cached.mvpClass) and not Cached.triedMvpClass then
+                Cached.triedMvpClass = true
+                local okCls, mvpClass = pcall(StaticFindObject, "/Script/GameFramework1047.GF1047ScoreMVPComponent")
+                if okCls and Core.IsValidObj(mvpClass) then
+                    Cached.mvpClass = mvpClass
+                end
+            end
+            if Core.IsValidObj(Cached.mvpClass) then
+                local okM, comp = Core.SafeCall(gs, "GetComponentByClass", Cached.mvpClass)
                 if okM and Core.IsValidObj(comp) then
                     Cached.mvpComp = comp
                 end
             end
         end
         if Core.IsValidObj(Cached.mvpComp) and Core.IsValidObj(Core.SafeGet(Cached.mvpComp, "MVPSelectedPlayerState")) then
+            Cached.lastMatchSubState = "post_match"
             return "post_match"
         end
 
         -- 2c) Post-Match check via visible EndOfMatch / PostMatch UI scene
         if Core.IsValidObj(Cached.endOfMatchScene) and IsWidgetVisible(Cached.endOfMatchScene) then
+            Cached.lastMatchSubState = "post_match"
             return "post_match"
         end
 
+        Cached.lastMatchSubState = "in_match"
         return "in_match"
     end
 
     -- Clear match-only caches when back in FrontEnd
-    if Cached.lastGsAddr ~= "" then
-        Cached.lastGsAddr = ""
+    if Cached.lastGsAddr ~= 0 then
+        Cached.lastGsAddr = 0
         Cached.mvpComp = nil
+        Cached.lastPostMatchProbeAt = 0.0
+        Cached.lastMatchSubState = "in_match"
     end
 
     -- 3) FrontEnd: Distinguish boot vs main_menu vs lobby
@@ -1168,11 +1253,17 @@ local function PlayTrack(track, targetVol, fadeMs)
     if ok then
         Log(string.format("Now Playing [%s | %s]: %s (vol=%.0f%%)",
             track.pack, CurrentGameState, track.display, targetVol * 100.0))
+        Core.RecordEvent(MOD_NAME, "Now Playing: " .. track.display, {
+            pack = track.pack,
+            pool = track.pool,
+            game_state = CurrentGameState,
+            vol_pct = math.floor(targetVol * 100.0 + 0.5),
+        })
     end
     return ok
 end
 
-local function PlayNextTrack(reason, isInitialStart)
+local function PlayNextTrack(reason, isInitialStart, notifyLocal)
     if not Daemon.ready or not Library.loaded or #Library.tracks == 0 then
         return false
     end
@@ -1183,7 +1274,12 @@ local function PlayNextTrack(reason, isInitialStart)
     local vol = ComputeEffectiveVolume(CurrentGameState)
     local fadeMs = math.min(400, Config.fade_ms or 400)
     DebugLog("PlayNextTrack (" .. tostring(reason) .. ") -> " .. nextTrack.rel)
-    return PlayTrack(nextTrack, vol, fadeMs)
+    local ok = PlayTrack(nextTrack, vol, fadeMs)
+    if ok and notifyLocal then
+        Core.ChatLocal(MOD_NAME, string.format("Now Playing: %s (%s)", nextTrack.display, nextTrack.pack),
+            type(notifyLocal) == "table" and notifyLocal or nil)
+    end
+    return ok
 end
 
 local function UpdatePlaybackForState(forceVolumeUpdate)
@@ -1193,13 +1289,14 @@ local function UpdatePlaybackForState(forceVolumeUpdate)
     -- Keep vanilla music muted while BetterMusic is active & has tracks (or configured to mute)
     local wantMuteVanilla = activeEnabled and (Config.mute_vanilla_music ~= false) and (#Library.tracks > 0)
     if wantMuteVanilla ~= VanillaMute.active then
+        VanillaMute.needReassert = false
         ApplyVanillaMusicMute(wantMuteVanilla, "state_sync")
     elseif wantMuteVanilla then
-        -- Re-assert Wwise state cleanly on match transitions or every ~30s in case Wwise resets it
-        local now = os.clock()
-        if Cached.lastGsAddr ~= VanillaMute.lastAppliedGsAddr or (now - VanillaMute.lastMuteReapplyAt) >= 30.0 then
+        -- Re-assert Wwise state ONLY on match/world/state transitions (never on a 30s combat timer)
+        if Cached.lastGsAddr ~= VanillaMute.lastAppliedGsAddr or forceVolumeUpdate or VanillaMute.needReassert then
             VanillaMute.lastAppliedGsAddr = Cached.lastGsAddr
-            ApplyVanillaMusicMute(true, "reassert")
+            VanillaMute.needReassert = false
+            ApplyVanillaMusicMute(true, "transition_reassert")
         end
     end
 
@@ -1292,7 +1389,7 @@ local function PollDaemonStatus()
             return
         end
         local nowPoll = os.clock()
-        if Daemon.ready and Library.loaded and Daemon.lastRescanWaitAt <= 0 and (nowPoll - (Daemon.lastStatusPollAt or 0.0)) < 1.0 then
+        if Daemon.ready and Library.loaded and Daemon.lastRescanWaitAt <= 0 and (nowPoll - (Daemon.lastStatusPollAt or 0.0)) < 3.0 then
             return
         end
         Daemon.lastStatusPollAt = nowPoll
@@ -1338,6 +1435,10 @@ local function PollDaemonStatus()
         Daemon.ready = true
         Daemon.lastRescanWaitAt = 0
         LoadTracksIndexFromDisk()
+        Core.RecordEvent(MOD_NAME, "Audio engine " .. tostring(state), {
+            packs = #Library.packs,
+            tracks = #Library.tracks,
+        })
         UpdatePlaybackForState(true)
     elseif state == "ENDED" then
         if tid == Daemon.activeTrackId and Daemon.playbackState == "playing" and not Daemon.manualPaused then
@@ -1351,7 +1452,9 @@ local function PollDaemonStatus()
         end
     elseif state == "FAILED" then
         if tid == Daemon.activeTrackId then
-            Log("WARNING: Playback failed for track #" .. tostring(tid) .. " (" .. tostring(detail) .. ") - skipping.")
+            LastError = "Playback failed for track #" .. tostring(tid) .. " (" .. tostring(detail) .. ")"
+            Log("WARNING: " .. LastError .. " - skipping.")
+            Core.RecordEvent(MOD_NAME, LastError)
             Daemon.playbackState = "stopped"
             if #Library.tracks > 1 and ShouldPlayInState(NormalizeMode(Config.mode), CurrentGameState) then
                 Core.DelayGameThread(400, function()
@@ -1365,30 +1468,71 @@ local function PollDaemonStatus()
 end
 
 --------------------------------------------------------------------------------
--- 7. User Actions (Skip, Cycle Pack, Set Pack, Set Mode, Volume, Rescan)
+-- 7. User Actions (Skip, Pause/Resume, Cycle Pack, Set Pack, Set Mode, Vol, Rescan)
 --------------------------------------------------------------------------------
 
-local function ActionSkip(source)
+local function ActionSkip(source, alwaysShow)
+    local chatOpts = alwaysShow and { always_show = true } or nil
     if not Daemon.ready or #Library.tracks == 0 then
         Log("Skip ignored (" .. tostring(source) .. "): no tracks loaded.")
+        Core.ChatLocal(MOD_NAME, "Skip ignored: no tracks loaded.", chatOpts)
         return
     end
     local mode = NormalizeMode(Config.mode)
     if mode == "off" or Config.enabled == false then
         Log("Skip ignored: BetterMusic is off.")
+        Core.ChatLocal(MOD_NAME, "BetterMusic is off (use /music modern or /music classic).", chatOpts)
         return
     end
     if not ShouldPlayInState(mode, CurrentGameState) then
         Log("Skip ignored: silent in '" .. CurrentGameState .. "' under '" .. mode .. "' mode.")
+        Core.ChatLocal(MOD_NAME, "Silent in " .. CurrentGameState .. " under '" .. mode .. "' mode.", chatOpts)
         return
     end
     Daemon.manualPaused = false
-    PlayNextTrack("skip_" .. tostring(source), false)
+    PlayNextTrack("skip_" .. tostring(source), false, chatOpts or true)
 end
 
-local function ActionCyclePack(source)
+local function ActionPause(source, alwaysShow)
+    local chatOpts = alwaysShow and { always_show = true } or nil
+    if Daemon.playbackState == "playing" then
+        Daemon.manualPaused = true
+        Daemon.playbackState = "paused"
+        SendDaemonCommand("PAUSE", tostring(math.min(300, Config.fade_ms or 300)))
+        SyncSharedState()
+        Log("Paused playback (" .. tostring(source) .. ").")
+        Core.RecordEvent(MOD_NAME, "Paused playback (" .. tostring(source) .. ")")
+        Core.ChatLocal(MOD_NAME, "Paused.", chatOpts)
+    else
+        Core.ChatLocal(MOD_NAME, "Playback is already " .. tostring(Daemon.playbackState) .. ".", chatOpts)
+    end
+end
+
+local function ActionResume(source, alwaysShow)
+    local chatOpts = alwaysShow and { always_show = true } or nil
+    Daemon.manualPaused = false
+    UpdatePlaybackForState(true)
+    local trackLabel = Queue.currentTrack and (Queue.currentTrack.display .. " (" .. Queue.currentTrack.pack .. ")") or "playback"
+    Log("Resumed playback (" .. tostring(source) .. "): " .. trackLabel)
+    Core.RecordEvent(MOD_NAME, "Resumed playback (" .. tostring(source) .. ")")
+    Core.ChatLocal(MOD_NAME, "Resumed: " .. trackLabel, chatOpts)
+end
+
+local function ActionTogglePause(source)
+    if Daemon.manualPaused or Daemon.playbackState == "paused" then
+        ActionResume(source, false)
+    elseif Daemon.playbackState == "playing" then
+        ActionPause(source, false)
+    else
+        ActionResume(source, false)
+    end
+end
+
+local function ActionCyclePack(source, alwaysShow)
+    local chatOpts = alwaysShow and { always_show = true } or nil
     if #Library.packs == 0 then
         Log("Pack cycle ignored (" .. tostring(source) .. "): no music packs found.")
+        Core.ChatLocal(MOD_NAME, "No music packs found in BetterMusic/music/.", chatOpts)
         return
     end
 
@@ -1417,9 +1561,17 @@ local function ActionCyclePack(source)
     Queue.packsKey = ""
     SyncSharedState()
     Log(string.format("Active pack switched (%s) -> [%s]", tostring(source), nextPack))
+    Core.RecordEvent(MOD_NAME, "Pack -> " .. nextPack .. " (" .. tostring(source) .. ")")
 
     if Daemon.ready and ShouldPlayInState(NormalizeMode(Config.mode), CurrentGameState) and not Daemon.manualPaused then
-        PlayNextTrack("pack_cycle", false)
+        local ok = PlayNextTrack("pack_cycle", false, false)
+        if ok and Queue.currentTrack then
+            Core.ChatLocal(MOD_NAME, string.format("Pack -> %s | Now Playing: %s", nextPack, Queue.currentTrack.display), chatOpts)
+        else
+            Core.ChatLocal(MOD_NAME, "Pack -> " .. nextPack, chatOpts)
+        end
+    else
+        Core.ChatLocal(MOD_NAME, "Pack -> " .. nextPack, chatOpts)
     end
 end
 
@@ -1473,44 +1625,61 @@ local function ActionSetScopedPacks(configKey, label, rawArgStr, source)
         Config[configKey] = {}
         SaveConfig()
         Queue.packsKey = ""
-        Log(string.format("%s reset (%s) -> inherits active_packs [%s]", label, tostring(source), FormatActivePacksLabel()))
+        local msg = string.format("%s reset -> inherits [%s]", label, FormatActivePacksLabel())
+        Log(msg .. " (" .. tostring(source) .. ")")
+        Core.RecordEvent(MOD_NAME, msg)
+        Core.ChatLocal(MOD_NAME, msg, { always_show = true })
         UpdatePlaybackForState(true)
         return
     end
     local matched, ok = ResolvePackTokens(trimmed)
     if not ok then
-        Log(string.format("No music pack matched '%s' for %s. Available: %s",
-            trimmed, label, #Library.packs > 0 and table.concat(Library.packs, ", ") or "<none>"))
+        local msg = string.format("No pack matched '%s'. Available: %s",
+            trimmed, #Library.packs > 0 and table.concat(Library.packs, ", ") or "<none>")
+        Log(msg)
+        Core.ChatLocal(MOD_NAME, msg, { always_show = true })
         return
     end
     Config[configKey] = matched
     SaveConfig()
     Queue.packsKey = ""
-    Log(string.format("%s updated (%s) -> [%s]", label, tostring(source), FormatActivePacksLabel(matched)))
+    local msg = string.format("%s -> [%s]", label, FormatActivePacksLabel(matched))
+    Log(msg .. " (" .. tostring(source) .. ")")
+    Core.RecordEvent(MOD_NAME, msg)
+    Core.ChatLocal(MOD_NAME, msg, { always_show = true })
     UpdatePlaybackForState(true)
 end
 
 local function ActionSetPacks(rawArgStr, source)
     local trimmed = Core.Trim(tostring(rawArgStr or ""))
     if #trimmed == 0 then
-        Log("Current active_packs: [" .. FormatActivePacksLabel() .. "]")
+        Core.ChatLocal(MOD_NAME, "Active packs: [" .. FormatActivePacksLabel() .. "]", { always_show = true })
         return
     end
     local matched, ok = ResolvePackTokens(trimmed)
     if not ok then
-        Log(string.format("No music pack matched '%s'. Available packs: %s",
-            trimmed, #Library.packs > 0 and table.concat(Library.packs, ", ") or "<none>"))
+        local msg = string.format("No pack matched '%s'. Available: %s",
+            trimmed, #Library.packs > 0 and table.concat(Library.packs, ", ") or "<none>")
+        Log(msg)
+        Core.ChatLocal(MOD_NAME, msg, { always_show = true })
         return
     end
     Config.active_packs = matched
     SaveConfig()
     Queue.packsKey = ""
     SyncSharedState()
-    Log(string.format("Active packs updated (%s) -> [%s]", tostring(source), FormatActivePacksLabel()))
+    local label = FormatActivePacksLabel()
+    Log(string.format("Active packs updated (%s) -> [%s]", tostring(source), label))
+    Core.RecordEvent(MOD_NAME, "Pack -> " .. label .. " (" .. tostring(source) .. ")")
 
     if Daemon.ready and ShouldPlayInState(NormalizeMode(Config.mode), CurrentGameState) and not Daemon.manualPaused then
-        PlayNextTrack("pack_set", false)
+        local played = PlayNextTrack("pack_set", false, false)
+        if played and Queue.currentTrack then
+            Core.ChatLocal(MOD_NAME, string.format("Pack -> %s | Now Playing: %s", label, Queue.currentTrack.display), { always_show = true })
+            return
+        end
     end
+    Core.ChatLocal(MOD_NAME, "Pack -> " .. label, { always_show = true })
 end
 
 local function ActionSetMode(newMode, source)
@@ -1522,11 +1691,17 @@ local function ActionSetMode(newMode, source)
     SaveConfig()
     SyncSharedState()
     Log(string.format("Mode set (%s) -> '%s'", tostring(source), norm))
+    Core.RecordEvent(MOD_NAME, "Mode -> " .. norm .. " (" .. tostring(source) .. ")")
     UpdatePlaybackForState(true)
+    Core.ChatLocal(MOD_NAME, "Mode -> " .. norm, { always_show = true })
 end
 
 local function ActionRescanAndReload(source)
     Log("Reloading config.json & rescanning music/ (" .. tostring(source) .. ")...")
+    Cached.triedAudioAssets = {}
+    Cached.classByPath = {}
+    Cached.triedMvpClass = false
+    Cached.triedAudioSettingScan = false
     LoadConfig()
     if Daemon.started then
         Daemon.lastRescanWaitAt = os.clock()
@@ -1535,119 +1710,144 @@ local function ActionRescanAndReload(source)
         StartAudioDaemon()
     end
     UpdatePlaybackForState(true)
+    return string.format("mode=%s, packs=%d, tracks=%d", tostring(Config.mode), #Library.packs, #Library.tracks)
 end
 
-local function InspectBetterMusic()
+local function BuildInspectSnapshot()
     ResolveAudioAssetsO1()
-    Log("================ BetterMusic Inspect ================")
-    Log(string.format("  Config      : enabled=%s | mode=%s | active_packs=[%s]",
-        tostring(Config.enabled), tostring(Config.mode), FormatActivePacksLabel()))
-    Log(string.format("  Volumes     : menu=%.0f%% | ingame=%.0f%% | masterSync=%s (scale=%.2f) | fade=%dms",
-        (Config.menu_volume or 0) * 100, (Config.ingame_volume or 0) * 100,
-        tostring(Config.sync_master_volume), ReadMasterVolumeScaleO1(), Config.fade_ms or 0))
-    Log(string.format("  State       : gameState=%s | playback=%s | manualPaused=%s | daemonReady=%s",
-        tostring(CurrentGameState), tostring(Daemon.playbackState), tostring(Daemon.manualPaused), tostring(Daemon.ready)))
-    Log(string.format("  Now Playing : %s",
-        Queue.currentTrack and (Queue.currentTrack.display .. " [" .. Queue.currentTrack.pack .. " | " .. Queue.currentTrack.pool .. "]") or "<none>"))
-    Log(string.format("  Library     : %d track(s) across %d pack(s) [%s]",
-        #Library.tracks, #Library.packs, #Library.packs > 0 and table.concat(Library.packs, ", ") or "none"))
-    Log(string.format("  VanillaMute : active=%s | method=%s | origMusicVol=%s",
-        tostring(VanillaMute.active), tostring(Config.vanilla_mute_method), tostring(VanillaMute.originalMusicVol)))
-    Log(string.format("  UE5 Pointers: AkStatics=%s | DebugMute=%s | MusicSub=%s | AudioDef=%s | LiveMusicVal=%s | LiveMasterVal=%s",
-        tostring(Core.IsValidObj(Cached.akStatics)),
-        tostring(Core.IsValidObj(Cached.debugMusicMute)),
-        tostring(Core.IsValidObj(Cached.musicSub)),
-        tostring(Core.IsValidObj(Cached.audioMusicDef)),
-        tostring(Core.IsValidObj(Cached.audioMusicValLive)),
-        tostring(Core.IsValidObj(Cached.audioMasterValLive))))
-    Log(string.format("  Subsystems  : GameFlowMgr=%s (state=%s) | LoadingMgr=%s",
-        tostring(Core.IsValidObj(Cached.gameFlowMgr)),
-        Core.IsValidObj(Cached.gameFlowMgr) and tostring(Core.SafeGet(Cached.gameFlowMgr, "GameFlowState")) or "nil",
-        tostring(Core.IsValidObj(Cached.loadingMgr))))
-    Log("=====================================================")
+    local packSummary = {}
+    for _, pn in ipairs(Library.packs) do
+        local b = Library.byPack[pn:lower()]
+        packSummary[#packSummary + 1] = { name = pn, tracks = b and #b.tracks or 0 }
+    end
+    return {
+        config = {
+            enabled = Config.enabled ~= false,
+            mode = NormalizeMode(Config.mode),
+            active_packs = GetActivePacksArray(),
+            menu_packs = NormalizePacksArray(Config.menu_packs, false),
+            match_packs = NormalizePacksArray(Config.match_packs, false),
+            menu_volume = Config.menu_volume,
+            ingame_volume = Config.ingame_volume,
+            sync_master_volume = Config.sync_master_volume ~= false,
+            fade_ms = Config.fade_ms,
+            shuffle = Config.shuffle ~= false,
+            mute_vanilla_music = Config.mute_vanilla_music ~= false,
+            vanilla_mute_method = Config.vanilla_mute_method,
+            hotkeys = {
+                enabled = Config.enable_hotkeys ~= false,
+                skip = Config.skip_hotkey,
+                cycle_pack = Config.cycle_pack_hotkey,
+                pause = Config.pause_hotkey,
+            },
+        },
+        state = {
+            game_state = CurrentGameState,
+            last_non_loading_state = LastNonLoadingState,
+            playback_state = Daemon.playbackState,
+            manual_paused = Daemon.manualPaused,
+            daemon_started = Daemon.started,
+            daemon_ready = Daemon.ready,
+            ram_status_polling = Daemon.ramStatusPolling,
+            active_track_id = Daemon.activeTrackId,
+            current_vol_sent = Daemon.currentVolSent,
+            master_volume_scale = ReadMasterVolumeScaleO1(),
+            config_rev = ConfigRev,
+        },
+        current_track = Queue.currentTrack and {
+            display = Queue.currentTrack.display,
+            pack = Queue.currentTrack.pack,
+            pool = Queue.currentTrack.pool,
+            rel = Queue.currentTrack.rel,
+            filename = Queue.currentTrack.filename,
+        } or nil,
+        library = {
+            loaded = Library.loaded,
+            pack_count = #Library.packs,
+            track_count = #Library.tracks,
+            packs = packSummary,
+        },
+        vanilla_mute = {
+            active = VanillaMute.active,
+            method = Config.vanilla_mute_method,
+            original_music_vol = VanillaMute.originalMusicVol,
+        },
+        pointers = {
+            ak_statics = Core.IsValidObj(Cached.akStatics),
+            debug_music_mute = Core.IsValidObj(Cached.debugMusicMute),
+            music_sub = Core.IsValidObj(Cached.musicSub),
+            audio_music_def = Core.IsValidObj(Cached.audioMusicDef),
+            live_music_val = Core.IsValidObj(Cached.audioMusicValLive),
+            live_master_val = Core.IsValidObj(Cached.audioMasterValLive),
+            game_flow_mgr = Core.IsValidObj(Cached.gameFlowMgr),
+            game_flow_state = Core.IsValidObj(Cached.gameFlowMgr) and Core.SafeGet(Cached.gameFlowMgr, "GameFlowState") or nil,
+            loading_mgr = Core.IsValidObj(Cached.loadingMgr),
+        },
+        last_error = LastError,
+    }
+end
+
+local function FormatStatusLine()
+    local trackStr = Queue.currentTrack and (Queue.currentTrack.display .. " (" .. Queue.currentTrack.pack .. ")") or "none"
+    return string.format("mode=%s | state=%s (%s) | vol=%.0f%%/%.0f%% | pack=[%s] | track=%s",
+        tostring(Config.mode),
+        tostring(Daemon.playbackState),
+        tostring(CurrentGameState),
+        (Config.menu_volume or 0) * 100,
+        (Config.ingame_volume or 0) * 100,
+        FormatActivePacksLabel(),
+        trackStr)
 end
 
 --------------------------------------------------------------------------------
--- 8. O(1) Client Chat Commands (`!music ...`)
+-- 8. Central Slash Command (`/music ...`)
 --------------------------------------------------------------------------------
 
-local function ResolveTextChatVMO1()
-    -- Ensure PlayerDataSubsystem is cached ONCE in FrontEnd so in-match chat commands are O(1)!
-    if not Core.IsValidObj(Cached.playerDataSub) and (CurrentGameState == "main_menu" or CurrentGameState == "lobby") then
-        local sub = EngineCtx:GetPlayerDataSubsystem()
-        if Core.IsValidObj(sub) then
-            Cached.playerDataSub = sub
-        end
+local function HandleMusicCommand(args, cmdCtx)
+    local cmd = (args and args[1] and tostring(args[1]):lower()) or ""
+    local rest = ""
+    if cmdCtx and type(cmdCtx.raw_args) == "string" and #cmd > 0 then
+        local _, after = cmdCtx.raw_args:match("^(%S+)%s*(.*)$")
+        rest = Core.Trim(after or "")
+    elseif args and #args > 1 then
+        rest = Core.Trim(table.concat(args, " ", 2))
     end
-
-    if Core.IsValidObj(Cached.textChatVM) then
-        return Cached.textChatVM
-    end
-    if Core.IsValidObj(Cached.mainMenu) then
-        local chatW = Core.SafeGet(Cached.mainMenu, "WBP_TextChat")
-        if Core.IsValidObj(chatW) then
-            local vm = Core.SafeGet(chatW, "DataContext")
-            if Core.IsValidObj(vm) then
-                Cached.textChatVM = vm
-                return vm
-            end
-        end
-    end
-    if Core.IsValidObj(Cached.playerDataSub) then
-        local vm = Core.SafeGet(Cached.playerDataSub, "TextChatVM")
-        if Core.IsValidObj(vm) then
-            Cached.textChatVM = vm
-            return vm
-        end
-    end
-    return nil
-end
-
-local function HandleMusicChatCommand(argsStr)
-    local trimmed = Core.Trim(argsStr)
-    local cmd, rest = trimmed:match("^(%S+)%s*(.*)$")
-    cmd = (cmd or ""):lower()
-    rest = Core.Trim(rest or "")
 
     if cmd == "" or cmd == "status" or cmd == "info" then
-        InspectBetterMusic()
+        Core.ChatLocal(MOD_NAME, FormatStatusLine(), { always_show = true })
     elseif cmd == "classic" or cmd == "modern" or cmd == "off" then
-        ActionSetMode(cmd, "chat")
+        ActionSetMode(cmd, "command")
     elseif cmd == "on" then
         Config.enabled = true
         if NormalizeMode(Config.mode) == "off" then Config.mode = "classic" end
         SaveConfig()
         SyncSharedState()
         Log("Enabled BetterMusic (mode=" .. Config.mode .. ")")
+        Core.RecordEvent(MOD_NAME, "Enabled (mode=" .. Config.mode .. ")")
         UpdatePlaybackForState(true)
+        Core.ChatLocal(MOD_NAME, "Enabled (mode=" .. Config.mode .. ").", { always_show = true })
     elseif cmd == "skip" or cmd == "next" then
-        ActionSkip("chat")
+        ActionSkip("command", true)
     elseif cmd == "pause" then
-        if Daemon.playbackState == "playing" then
-            Daemon.manualPaused = true
-            Daemon.playbackState = "paused"
-            SendDaemonCommand("PAUSE", tostring(math.min(300, Config.fade_ms or 300)))
-            SyncSharedState()
-            Log("Paused playback (chat).")
-        end
+        ActionPause("command", true)
     elseif cmd == "resume" or cmd == "play" then
-        Daemon.manualPaused = false
-        UpdatePlaybackForState(true)
+        ActionResume("command", true)
     elseif cmd == "pack" then
         if #rest == 0 then
-            ActionCyclePack("chat")
+            ActionCyclePack("command", true)
         else
-            ActionSetPacks(rest, "chat")
+            ActionSetPacks(rest, "command")
         end
     elseif cmd == "menupack" or cmd == "menupacks" then
-        ActionSetScopedPacks("menu_packs", "menu_packs", rest, "chat")
+        ActionSetScopedPacks("menu_packs", "Menu packs", rest, "command")
     elseif cmd == "matchpack" or cmd == "matchpacks" then
-        ActionSetScopedPacks("match_packs", "match_packs", rest, "chat")
+        ActionSetScopedPacks("match_packs", "Match packs", rest, "command")
     elseif cmd == "featured" then
         if #rest == 0 or rest:lower() == "off" or rest:lower() == "none" then
             Config.play_featured_track_first = false
             SaveConfig()
-            Log("Featured intro track disabled (chat).")
+            Core.RecordEvent(MOD_NAME, "Featured intro track disabled")
+            Core.ChatLocal(MOD_NAME, "Featured intro track disabled.", { always_show = true })
         else
             local q = rest:lower()
             local found = nil
@@ -1661,21 +1861,22 @@ local function HandleMusicChatCommand(argsStr)
                 Config.featured_track = found.rel
                 Config.play_featured_track_first = true
                 SaveConfig()
-                Log("Featured intro track set -> '" .. found.rel .. "' (play_featured_track_first=true).")
+                Core.RecordEvent(MOD_NAME, "Featured intro track -> " .. found.rel)
+                Core.ChatLocal(MOD_NAME, "Featured track -> " .. found.display .. " (" .. found.pack .. ")", { always_show = true })
             else
-                Log("No track matched '" .. rest .. "' for featured track.")
+                Core.ChatLocal(MOD_NAME, "No track matched '" .. rest .. "'.", { always_show = true })
             end
         end
     elseif cmd == "packs" or cmd == "list" then
         if #Library.packs == 0 then
-            Log("No packs found in SplitgateMods/BetterMusic/music/.")
+            Core.ChatLocal(MOD_NAME, "No packs found in BetterMusic/music/.", { always_show = true })
         else
             local parts = {}
             for _, pn in ipairs(Library.packs) do
                 local b = Library.byPack[pn:lower()]
                 parts[#parts + 1] = string.format("%s (%d)", pn, b and #b.tracks or 0)
             end
-            Log("Available packs: " .. table.concat(parts, ", ") .. " | Active: [" .. FormatActivePacksLabel() .. "]")
+            Core.ChatLocal(MOD_NAME, "Packs: " .. table.concat(parts, ", ") .. " | Active: [" .. FormatActivePacksLabel() .. "]", { always_show = true })
         end
     elseif cmd == "vol" or cmd == "volume" then
         local target, valStr = rest:match("^(%a+)%s+(%S+)$")
@@ -1689,51 +1890,32 @@ local function HandleMusicChatCommand(argsStr)
             num = Clamp(num, 0.0, 1.0)
             if target:lower() == "ingame" or target:lower() == "match" then
                 Config.ingame_volume = num
-                Log(string.format("In-game volume set -> %.0f%%", num * 100))
+                local msg = string.format("In-game volume -> %.0f%%", num * 100)
+                Log(msg)
+                Core.RecordEvent(MOD_NAME, msg)
+                Core.ChatLocal(MOD_NAME, msg, { always_show = true })
             else
                 Config.menu_volume = num
-                Log(string.format("Menu volume set -> %.0f%%", num * 100))
+                local msg = string.format("Menu volume -> %.0f%%", num * 100)
+                Log(msg)
+                Core.RecordEvent(MOD_NAME, msg)
+                Core.ChatLocal(MOD_NAME, msg, { always_show = true })
             end
             SaveConfig()
             UpdatePlaybackForState(true)
         else
-            Log("Usage: !music vol <0-100> | !music vol menu <0-100> | !music vol ingame <0-100>")
+            Core.ChatLocal(MOD_NAME, "Usage: /music vol <0-100> | /music vol menu <0-100> | /music vol ingame <0-100>", { always_show = true })
         end
     elseif cmd == "rescan" or cmd == "reload" then
-        ActionRescanAndReload("chat")
-    elseif cmd == "debug" or cmd == "inspect" then
-        InspectBetterMusic()
+        local st = ActionRescanAndReload("command")
+        Core.ChatLocal(MOD_NAME, "Rescanning music/ (" .. st .. ")", { always_show = true })
+    else
+        Core.ChatLocal(MOD_NAME, "Usage: /music [status|skip|pause|resume|packs|pack <name>|menupack <name>|matchpack <name>|classic|modern|featured|vol <0-100>|rescan|on|off]", { always_show = true })
     end
-end
-
-local function HandleChatBusEntry(entry)
-    if type(entry) ~= "table" or not entry.is_local then return end
-    local msg = Core.Trim(tostring(entry.msg or ""))
-    if #msg == 0 then return end
-    local prefix = (type(Config.chat_command_prefix) == "string" and #Config.chat_command_prefix > 0)
-        and Config.chat_command_prefix or "!"
-    if msg:sub(1, #prefix) == prefix then
-        local body = Core.Trim(msg:sub(#prefix + 1))
-        local head, tail = body:match("^(%S+)%s*(.*)$")
-        if head and head:lower() == "music" then
-            pcall(HandleMusicChatCommand, tail or "")
-        end
-    end
-end
-
-local function PollChatCommandsO1()
-    if not Cached.chatBus then
-        Cached.chatBus = Core.CreateChatBusSubscriber({
-            mod_name = MOD_NAME,
-            engine = EngineCtx,
-            resolve_vm = ResolveTextChatVMO1,
-        })
-    end
-    Cached.chatBus.Poll(HandleChatBusEntry)
 end
 
 --------------------------------------------------------------------------------
--- 9. Main O(1) GameThread Loop, Hotkeys & Console Commands
+-- 9. Main O(1) GameThread Loop, Hotkeys & Reborn Core Registration
 --------------------------------------------------------------------------------
 
 local function MainTick()
@@ -1743,6 +1925,7 @@ local function MainTick()
     local stateChanged = (newState ~= CurrentGameState)
     if stateChanged then
         DebugLog(string.format("GameState: %s -> %s", CurrentGameState, newState))
+        Core.RecordEvent(MOD_NAME, "Scene state: " .. CurrentGameState .. " -> " .. newState)
         CurrentGameState = newState
         if newState ~= "loading" then
             LastNonLoadingState = newState
@@ -1756,24 +1939,37 @@ local function MainTick()
     end
 
     UpdatePlaybackForState(stateChanged)
-    pcall(PollChatCommandsO1)
     return false
 end
 
 local function RegisterDebouncedHotkey(keyName, tag, callback)
     local kc = Core.ResolveKeyEnum(keyName)
-    if not kc then return end
-    pcall(function()
+    if not kc then
+        Log("WARNING: Unknown hotkey '" .. tostring(keyName) .. "' for '" .. tostring(tag) .. "'.")
+        return false
+    end
+    local isFnKey = Core.IsFunctionKeyName(keyName)
+    local okBind, errBind = pcall(function()
         RegisterKeyBind(kc, function()
             ExecuteInGameThread(function()
+                if not isFnKey and Core.IsChatInputFocused() then return end
                 local now = os.clock()
                 if (now - (LastHotkeyClock[tag] or -10)) < 0.25 then return end
                 LastHotkeyClock[tag] = now
                 local ok, err = pcall(callback)
-                if not ok then Log("ERROR in hotkey '" .. tag .. "': " .. tostring(err)) end
+                if not ok then
+                    LastError = "Hotkey '" .. tag .. "': " .. tostring(err)
+                    Log("ERROR in hotkey '" .. tag .. "': " .. tostring(err))
+                    Core.RecordEvent(MOD_NAME, "ERROR: " .. LastError)
+                end
             end)
         end)
     end)
+    if not okBind then
+        Log("WARNING: RegisterKeyBind failed for '" .. tostring(keyName) .. "' (" .. tostring(tag) .. "): " .. tostring(errBind))
+        return false
+    end
+    return true
 end
 
 -- Seed RNG
@@ -1782,76 +1978,74 @@ math.random(); math.random(); math.random()
 
 LoadConfig()
 
--- Console Commands
-pcall(function()
-    RegisterConsoleCommandHandler("bettermusic_inspect", function()
-        ExecuteInGameThread(function() pcall(InspectBetterMusic) end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("bettermusic_reload", function()
-        ExecuteInGameThread(function() pcall(ActionRescanAndReload, "console") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("bettermusic_skip", function()
-        ExecuteInGameThread(function() pcall(ActionSkip, "console") end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("bettermusic_pack", function(_, args)
-        local joined = (type(args) == "table") and table.concat(args, " ") or ""
-        ExecuteInGameThread(function()
-            if #Core.Trim(joined) == 0 then
-                pcall(ActionCyclePack, "console")
-            else
-                pcall(ActionSetPacks, joined, "console")
-            end
-        end)
-        return true
-    end)
-    RegisterConsoleCommandHandler("bettermusic_mode", function(_, args)
-        local m = (type(args) == "table" and args[1]) or ""
-        ExecuteInGameThread(function()
-            if #Core.Trim(m) > 0 then
-                pcall(ActionSetMode, m, "console")
-            else
-                pcall(InspectBetterMusic)
-            end
-        end)
-        return true
-    end)
+-- Register with Reborn Core (Central Slash Commands, Universal Reload F10, /inspect Blackbox)
+Core.RegisterCommand(MOD_NAME, "music", HandleMusicCommand, {
+    usage = "/music [status|skip|pause|resume|packs|pack <name>|menupack <name>|matchpack <name>|classic|modern|featured|vol <0-100>|rescan|on|off]",
+    description = "Control custom soundtrack playback, packs, mode, and volume",
+})
+Core.RegisterReload(MOD_NAME, function(reason)
+    return ActionRescanAndReload(reason or "reload")
+end)
+Core.RegisterInspect(MOD_NAME, function()
+    return BuildInspectSnapshot()
+end)
+Core.OnWorldTransition(MOD_NAME, function(_info)
+    ResetSceneCache()
+    Cached.lastGsAddr = 0
+    Cached.mvpComp = nil
+    Cached.lastPostMatchProbeAt = 0.0
+    Cached.lastMatchSubState = "in_match"
+    VanillaMute.needReassert = true
 end)
 
--- Hotkeys
+-- Playback Hotkeys (F1 skip, F2 cycle pack, F3 pause/resume; reload handled by universal F10 / /reload)
 if Config.enable_hotkeys ~= false then
     if type(Config.skip_hotkey) == "string" and #Config.skip_hotkey > 0 then
-        RegisterDebouncedHotkey(Config.skip_hotkey, "skip", function() ActionSkip("hotkey") end)
+        RegisterDebouncedHotkey(Config.skip_hotkey, "skip", function() ActionSkip("hotkey", false) end)
     end
     if type(Config.cycle_pack_hotkey) == "string" and #Config.cycle_pack_hotkey > 0 then
-        RegisterDebouncedHotkey(Config.cycle_pack_hotkey, "cycle_pack", function() ActionCyclePack("hotkey") end)
+        RegisterDebouncedHotkey(Config.cycle_pack_hotkey, "cycle_pack", function() ActionCyclePack("hotkey", false) end)
     end
-    if type(Config.reload_hotkey) == "string" and #Config.reload_hotkey > 0 then
-        RegisterDebouncedHotkey(Config.reload_hotkey, "reload", function() ActionRescanAndReload("hotkey") end)
+    if type(Config.pause_hotkey) == "string" and #Config.pause_hotkey > 0 then
+        RegisterDebouncedHotkey(Config.pause_hotkey, "pause", function() ActionTogglePause("hotkey") end)
     end
 end
 
 -- Startup: launch silent audio daemon + start O(1) GameThread poller
 Core.DelayGameThread(1000, function()
     local ok, err = pcall(StartAudioDaemon)
-    if not ok then Log("ERROR starting audio daemon: " .. tostring(err)) end
+    if not ok then
+        LastError = "Audio daemon start failed: " .. tostring(err)
+        Log("ERROR starting audio daemon: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
+    end
 end)
 
 local pollMs = math.max(150, math.floor(tonumber(Config.poll_interval_ms) or 350))
 Core.LoopGameThread(pollMs, function()
     local ok, err = pcall(MainTick)
-    if not ok then Log("ERROR in MainTick: " .. tostring(err)) end
+    if not ok then
+        LastError = "MainTick error: " .. tostring(err)
+        Log("ERROR in MainTick: " .. tostring(err))
+        Core.RecordEvent(MOD_NAME, LastError)
+    end
     return false
 end)
 
-Log(string.format("Ready (mode=%s, active_packs=[%s], vol=menu %.0f%%/ingame %.0f%%, hotkeys: skip=%s, pack=%s, reload=%s, poll=%dms).",
+Core.RecordEvent(MOD_NAME, "Initialized", {
+    mode = Config.mode,
+    active_packs = GetActivePacksArray(),
+    skip_hotkey = Config.skip_hotkey,
+    cycle_pack_hotkey = Config.cycle_pack_hotkey,
+    pause_hotkey = Config.pause_hotkey,
+})
+
+Log(string.format("Ready (mode=%s, active_packs=[%s], vol=menu %.0f%%/ingame %.0f%%, hotkeys: skip=%s, pack=%s, pause=%s, poll=%dms | /music, /reload, /inspect).",
     tostring(Config.mode),
     FormatActivePacksLabel(),
     (Config.menu_volume or 0.45) * 100,
     (Config.ingame_volume or 0.18) * 100,
-    tostring(Config.skip_hotkey or "off"),
-    tostring(Config.cycle_pack_hotkey or "off"),
-    tostring(Config.reload_hotkey or "off"),
+    tostring(#(Config.skip_hotkey or "") > 0 and Config.skip_hotkey or "off"),
+    tostring(#(Config.cycle_pack_hotkey or "") > 0 and Config.cycle_pack_hotkey or "off"),
+    tostring(#(Config.pause_hotkey or "") > 0 and Config.pause_hotkey or "off"),
     pollMs))

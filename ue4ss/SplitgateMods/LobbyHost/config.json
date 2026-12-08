@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "enabled": true,
+  "debug_logging": false,
+  "monitor_interval_ms": 250,
+  "allow_remote_commands": true,
+  "allow_legacy_remote_bang": false,
+  "chat_feedback": true,
+  "notify_denied": true,
+  "chat_channel": "UI.Chat.Text.Channel.Lobby",
+  "team_id_zero_indexed": false,
+  "admin_unique_ids": [],
+  "command_permissions": {},
+  "modules": {
+    "maps": true,
+    "moderation": true,
+    "match_control": true,
+    "mutators": true,
+    "performance": true,
+    "spawner": {
+      "enabled": true,
+      "max_spawned_objects": 30,
+      "allow_raw_mesh_paths": false,
+      "default_forward_offset": 220.0,
+      "default_height_offset": 65.0,
+      "min_scale": 0.25,
+      "max_scale": 5.0,
+      "spawn_cooldown_sec": 0.5,
+      "auto_clear_on_transition": true,
+      "public_announce_spawns": false,
+      "default_physics_actor_class": "movable_sma",
+      "default_static_actor_class": "movable_sma"
+    }
+  },
+  "messages": {
+    "chat_prefix": "[LobbyHost] ",
+    "server_prefix": "[Server] ",
+    "default_kick_reason": "Kicked by host.",
+    "default_ban_reason": "Banned by host.",
+    "lobby_locked_reason": "Lobby is currently locked by the host."
+  },
+  "maps": {
+    "vote_duration_seconds": 30,
+    "rtv_ratio": 0.6,
+    "rtv_min_humans": 1,
+    "rtv_cooldown_seconds": 30,
+    "extend_minutes": 5,
+    "lobby_settle_seconds": 0.6,
+    "lobby_launch_delay_seconds": 0.5,
+    "auto_rotation_delay_seconds": 1.5,
+    "prematch_shorten_seconds": 3,
+    "skip_winner_screen": "always",
+    "max_nominations": 3,
+    "include_maploader_custom_maps": true
+  },
+  "motd": {
+    "enabled": true,
+    "join_whisper": true,
+    "lines": [
+      "Welcome to the lobby! Type /help for available commands."
+    ],
+    "periodic_interval_seconds": 0,
+    "periodic_messages": [],
+    "returning_player_greeting": true
+  },
+  "votekick": {
+    "enabled": true,
+    "ratio": 0.6,
+    "min_voters": 2,
+    "duration_seconds": 45,
+    "tempban_minutes": 30,
+    "cooldown_seconds": 60
+  },
+  "mute": {
+    "default_minutes": 10
+  },
+  "afk": {
+    "enabled": true,
+    "warn_seconds": 45,
+    "spec_seconds": 75,
+    "kick_spec_seconds": 0,
+    "immune_trusted": true
+  },
+  "team": {
+    "auto_balance": false,
+    "register_local_spec_command": false
+  }
+}

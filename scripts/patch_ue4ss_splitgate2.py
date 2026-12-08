@@ -186,6 +186,15 @@ def build_stub(code_va: int, data_va: int):
 
 
 def patch_ue4ss(dll_path: str) -> None:
+    if not os.path.isfile(dll_path):
+        raise FileNotFoundError(f'UE4SS.dll not found: {dll_path}')
+
+    # Disable GUObjectHashTables.lua if present in the same ue4ss/ folder (breaks Splitgate 2)
+    hash_lua = os.path.join(os.path.dirname(os.path.abspath(dll_path)), 'UE4SS_Signatures', 'GUObjectHashTables.lua')
+    if os.path.isfile(hash_lua):
+        shutil.move(hash_lua, hash_lua + '.bak')
+        print('[INFO] Disabled GUObjectHashTables.lua -> .bak (incompatible with Splitgate 2)')
+
     orig_path = dll_path + '.orig'
     if not os.path.exists(orig_path):
         shutil.copy2(dll_path, orig_path)
@@ -193,7 +202,8 @@ def patch_ue4ss(dll_path: str) -> None:
     else:
         print(f'[INFO] Using existing backup: {orig_path}')
 
-    orig_bytes = open(orig_path, 'rb').read()
+    with open(orig_path, 'rb') as f:
+        orig_bytes = f.read()
     data = bytearray(orig_bytes)
 
     pe_off = struct.unpack_from('<I', orig_bytes, 0x3C)[0]

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "maps_folder": "maps",
+  "keep_baked_maps": false,
+  "auto_reload_on_tab_open": true,
+  "scan_subfolders": true,
+  "default_author": "Community",
+  "use_subfolder_as_author": false,
+  "fallback_author_to_filename": true,
+  "debug_logging": false
+}

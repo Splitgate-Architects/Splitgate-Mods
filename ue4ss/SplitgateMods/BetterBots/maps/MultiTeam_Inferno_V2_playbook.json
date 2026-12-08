@@ -1,0 +1,23 @@
+{
+  "hotspots": {},
+  "map_name": "MultiTeam_Inferno_V2",
+  "portal_pairs": [
+    {
+      "entry": 19,
+      "exit": 29,
+      "kills": 0,
+      "score": 1.5,
+      "traversals": 1,
+      "uses": 1
+    },
+    {
+      "entry": 29,
+      "exit": 19,
+      "kills": 0,
+      "score": 0.4,
+      "traversals": 0,
+      "uses": 1
+    }
+  ],
+  "version": 1
+}

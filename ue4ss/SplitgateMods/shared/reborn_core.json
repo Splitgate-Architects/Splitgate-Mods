@@ -1,0 +1,11 @@
+{
+  "command_prefix": "/",
+  "allow_legacy_bang_prefix": false,
+  "universal_reload_hotkey": "F9",
+  "local_chat_feedback": true,
+  "inspect_timestamp_files": false,
+  "blackbox_max_events": 30,
+  "debug_commands": false,
+  "profiler_enabled": false,
+  "profiler_window_sec": 5.0
+}

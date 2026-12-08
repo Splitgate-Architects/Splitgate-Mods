@@ -5,6 +5,22 @@
 .backup/
 .vscode/
 Release
+_staging/
+__pycache__
+
+docs/AI
+docs/Discord
+
+# Extracted UE5 game assets & IoStore mod packs (GitHub Legal Boundary)
+*.pak
+*.utoc
+*.ucas
+*.sig
+*.umap
+*.uasset
+*.uexp
+*.ubulk
+*.uptnl
 
 # ╔══════════════════════════╗
 # ║ Splitgate 2              ║
@@ -38,7 +54,6 @@ zlib1.dll
 # ╚══════════════════════════╝
 
 ue4ss/CXXHeaderDump/
-ue4ss/Docs
 ue4ss/liveview/
 ue4ss/Publish/
 ue4ss/watches
@@ -48,35 +63,55 @@ ue4ss/imgui.ini
 # ║ UE4SS | Splitgate Mods   ║
 # ╚══════════════════════════╝
 
+ue4ss/SplitgateMods/_inspect
 ue4ss/SplitgateMods/.outdated
 
 # BetterBots
 ue4ss/SplitgateMods/BetterBots/_runtime
-ue4ss/SplitgateMods/BetterBots/maps/*
-!ue4ss/SplitgateMods/BetterBots/maps/.gitkeep
-ue4ss/SplitgateMods/BetterBots/native
+
+# BetterChat
+ue4ss/SplitgateMods/BetterChat/chat_history.json
+ue4ss/SplitgateMods/BetterChat/chat_log.txt
+ue4ss/SplitgateMods/BetterChat/sent_history.json
 
 # BetterMusic
 ue4ss/SplitgateMods/BetterMusic/_runtime
 ue4ss/SplitgateMods/BetterMusic/music/*
 !ue4ss/SplitgateMods/BetterMusic/music/.gitkeep
-ue4ss/SplitgateMods/BetterMusic/native
+
+# BetterPerf
+ue4ss/SplitgateMods/BetterPerf/presets/*
+!ue4ss/SplitgateMods/BetterPerf/presets/.gitkeep
+
+# BetterSpectator
+ue4ss/SplitgateMods/BetterSpectator/_live
+ue4ss/SplitgateMods/BetterSpectator/cameras/*
+!ue4ss/SplitgateMods/BetterSpectator/cameras/.gitkeep
 
 # BetterUI
 ue4ss/SplitgateMods/BetterUI/local_stats.json
 
-# LoadingScreen
-ue4ss/SplitgateMods/LoadingScreen/*
+# LabOfficals
+ue4ss/SplitgateMods/LabOfficals/_runtime
 
+# LoadingScreen
+ue4ss/SplitgateMods/LoadingScreen/loading/*
+!ue4ss/SplitgateMods/LoadingScreen/loading/.gitkeep
+
+# MapLoader
+ue4ss/SplitgateMods/MapLoader/_runtime
+ue4ss/SplitgateMods/MapLoader/maps/*
+!ue4ss/SplitgateMods/MapLoader/maps/.gitkeep
+
+# QuickMatch
+ue4ss/SplitgateMods/QuickMatch/quickmatch_inspect.json
+ue4ss/SplitgateMods/QuickMatch/quickmatch_test.json
 
 # WallRun
 ue4ss/SplitgateMods/WallRun/_runtime
-ue4ss/SplitgateMods/WallRun/native
-
-
 
 # ╔══════════════════════════╗
-# ║ General & Node           ║
+# ║ General, Node & Python   ║
 # ╚══════════════════════════╝
 
 node_modules/
@@ -84,6 +119,8 @@ package-lock.json
 .pnpm-store/
 .cache/
 *.log
+__pycache__/
+*.pyc
 
 # ╔══════════════════════════╗
 # ║ Windows                  ║
